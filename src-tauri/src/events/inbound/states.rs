@@ -202,3 +202,35 @@ async fn mirror_inner(context: &ActionContext, locks: &mut LocksMut<'_>) -> Resu
 	}
 	Ok(())
 }
+
+/// Orvo: sets the state (e.g. off = 0, on = 1) of every key with this action, on every device
+/// and page, so a toggle key lights up wherever it is.
+pub async fn orvo_set_action_state(action_uuid: &str, state: u16) {
+	let mut locks = acquire_locks_mut().await;
+	let devices: Vec<_> = DEVICES.iter().map(|d| d.clone()).collect();
+	let mut touched = vec![];
+	for device in devices {
+		let Ok(mut ids) = get_device_profiles(&device.id) else { continue };
+		ids.sort();
+		ids.dedup();
+		for id in ids {
+			let Ok(store) = locks.profile_stores.get_profile_store_mut(&device, &id).await else { continue };
+			let mut changed = false;
+			for slot in store.value.keys.iter_mut().flatten() {
+				if slot.action.uuid == action_uuid && (state as usize) < slot.states.len() && slot.current_state != state {
+					slot.current_state = state;
+					touched.push(slot.context.clone());
+					changed = true;
+				}
+			}
+			if changed {
+				store.value.stale = true;
+			}
+		}
+	}
+	for context in touched {
+		if let Err(e) = update_state(crate::APP_HANDLE.get().unwrap(), context, &mut locks).await {
+			log::warn!("Failed to update a key: {e}");
+		}
+	}
+}

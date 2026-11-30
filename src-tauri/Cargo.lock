@@ -3905,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "opendeck"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "active-win-pos-rs",
  "anyhow",
@@ -3958,6 +3958,8 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "urlencoding",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
  "windows-sys 0.61.2",
  "zip",
 ]

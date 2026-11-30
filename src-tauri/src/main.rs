@@ -188,6 +188,7 @@ async fn main() {
 			soundboard::sb_playing,
 			soundboard::sb_stop_all,
 			soundboard::sb_set_config,
+			soundboard::sb_pc_apps,
 			soundboard::sb_refresh,
 			soundboard::sb_listen,
 			soundboard::sb_preview,

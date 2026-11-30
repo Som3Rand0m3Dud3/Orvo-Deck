@@ -70,7 +70,14 @@ export type SoundboardConfig = {
 	voice_tweaks: { [voice: string]: VoiceTweak };
 	voices_v2: boolean;
 	ai_voices: AiVoice[];
+	pc_on: boolean;
+	pc_gain: number;
+	pc_everything: boolean;
+	pc_apps: string[];
+	pc_excluded: string[];
 };
+/** An app with sound on this PC, for the PC audio picker. */
+export type PcApp = { exe: string; name: string; active: boolean };
 export type AiVoice = { id: string; name: string; file: string; sr: number; window: number; pitch: number; quality: string; image?: string | null };
 export type AiStatus = { state: string; message: string | null; gpu: boolean; compute_ms: number; block_ms: number; delay_ms: number };
 export type AiState = { supported: boolean; installed: boolean; installing: boolean; download_mb: number; status: AiStatus };
@@ -269,7 +276,9 @@ listen("soundboard_levels", ({ payload }: { payload: Partial<SoundboardConfig> }
 	soundboard.update((s) => (s ? { ...s, config: { ...s.config, ...payload } } : s)),
 );
 
-export const SB_SLIDERS = ["com.ninedeck.device.sbmic", "com.ninedeck.device.sbsound"];
+export const SB_SLIDERS = ["com.ninedeck.device.sbmic", "com.ninedeck.device.sbsound", "com.ninedeck.device.sbpc"];
+/** "PC audio to mic" key (toggle or hold). */
+export const PC_ACTION = "com.ninedeck.device.pcaudio";
 
 /** A tray cube that carries its key's settings: a sound to play, a voice to switch to… */
 export type SoundAction = Action & { orvoSound?: { id: string; name: string }; orvoPreset?: { settings: any; title: string } };

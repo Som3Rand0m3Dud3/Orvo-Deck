@@ -13,7 +13,7 @@
 	import { PRODUCT_NAME } from "$lib/singletons";
 
 	import { trayScale } from "$lib/tray";
-	import { MIXER_ACTIONS, SB_SLIDERS, SOUND_ACTION, appView, soundboard, voiceIcon, type SoundAction } from "$lib/soundboard";
+	import { MIXER_ACTIONS, PC_ACTION, SB_SLIDERS, SOUND_ACTION, appView, soundboard, voiceIcon, type SoundAction } from "$lib/soundboard";
 	import { actionLooks, lookKey } from "$lib/actionLooks";
 	import ActionLookEditor from "./ActionLookEditor.svelte";
 
@@ -50,7 +50,7 @@
 
 	$: soundSliders = Object.values(categories)
 		.flatMap((c) => c.actions)
-		.filter((a) => SB_SLIDERS.includes(a.uuid));
+		.filter((a) => SB_SLIDERS.includes(a.uuid) || a.uuid == PC_ACTION);
 	const cubeKey = (action: SoundAction) => action.plugin + action.uuid + (action.orvoSound?.id ?? "") + (action.orvoPreset?.settings?.preset ?? "");
 
 	// Orvo Voices: one cube per voice (press to switch it on/off), plus voice controls.
@@ -84,7 +84,7 @@
 				{
 					...c,
 					actions: c.actions.filter(
-						(a) => a.visible_in_action_list !== false && a.uuid != SOUND_ACTION && !SB_SLIDERS.includes(a.uuid) && !MIXER_ACTIONS.includes(a.uuid),
+						(a) => a.visible_in_action_list !== false && a.uuid != SOUND_ACTION && a.uuid != PC_ACTION && !SB_SLIDERS.includes(a.uuid) && !MIXER_ACTIONS.includes(a.uuid),
 					),
 				},
 			])

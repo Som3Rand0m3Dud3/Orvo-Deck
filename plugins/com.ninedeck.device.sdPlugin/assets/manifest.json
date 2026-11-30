@@ -190,6 +190,44 @@
 			],
 			"SupportedInMultiActions": true,
 			"VisibleInActionsList": false
+		},
+		{
+			"Name": "PC audio to mic",
+			"UUID": "com.ninedeck.device.pcaudio",
+			"Icon": "assets/pcaudio_on",
+			"Tooltip": "Sends your PC's sound (the apps you picked in the Mixer) into the virtual mic: press for on/off, or hold",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "assets/pcaudio_off",
+					"Title": ""
+				},
+				{
+					"Image": "assets/pcaudio_on",
+					"Title": ""
+				}
+			],
+			"SupportedInMultiActions": true,
+			"VisibleInActionsList": false,
+			"PropertyInspectorPath": "assets/pi/pcaudio.html"
+		},
+		{
+			"Name": "Soundboard: PC audio volume",
+			"UUID": "com.ninedeck.device.sbpc",
+			"Icon": "assets/pcaudio_on",
+			"Tooltip": "Slider sets how loud your PC audio is in the virtual mic",
+			"Controllers": [
+				"Encoder"
+			],
+			"States": [
+				{
+					"Image": "assets/pcaudio_on",
+					"Title": "PC audio"
+				}
+			],
+			"SupportedInMultiActions": false
 		}
 	],
 	"DeviceNamespace": "nd",

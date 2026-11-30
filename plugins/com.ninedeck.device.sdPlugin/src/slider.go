@@ -20,12 +20,13 @@ const (
 	// Orvo Soundboard levels: Orvo Studio owns these, the plugin just passes the slider on.
 	actSbMic   = "com.ninedeck.device.sbmic"
 	actSbSound = "com.ninedeck.device.sbsound"
+	actSbPc    = "com.ninedeck.device.sbpc"
 )
 
 // Soundboard levels as Orvo Studio last reported them (0-1, 1 = 100 %).
 var (
 	sbMu     sync.Mutex
-	sbLevels = map[string]float32{"mic": 1, "sound": 1, "monitor": 0.6, "master": 1}
+	sbLevels = map[string]float32{"mic": 1, "sound": 1, "monitor": 0.6, "master": 1, "pc": 0.6}
 )
 
 // sbTarget: who a sounds-volume slider changes the sounds for ("all", "others" or "me").
@@ -41,6 +42,9 @@ func sbTarget(a *sliderAction) string {
 func sbWhich(a *sliderAction) string {
 	if a.action == actSbMic {
 		return "mic"
+	}
+	if a.action == actSbPc {
+		return "pc"
 	}
 	switch sbTarget(a) {
 	case "others":
@@ -111,7 +115,7 @@ func levelOf(a *sliderAction) (float32, bool) {
 	case actApp:
 		app, _ := a.settings["app"].(string)
 		return getVolume(volApp, app, "")
-	case actSbMic, actSbSound:
+	case actSbMic, actSbSound, actSbPc:
 		sbMu.Lock()
 		defer sbMu.Unlock()
 		v := sbLevels[sbWhich(a)]
@@ -167,6 +171,8 @@ func sliderName(a *sliderAction) string {
 		return "Mic level"
 	case actSbMic:
 		return "Your voice"
+	case actSbPc:
+		return "PC audio"
 	case actSbSound:
 		switch sbTarget(a) {
 		case "others":
@@ -196,7 +202,7 @@ func sliderIconOf(a *sliderAction) int {
 		return 0
 	}
 	switch a.action {
-	case actMaster, actSbSound:
+	case actMaster, actSbSound, actSbPc:
 		return 1
 	case actMic, actSbMic:
 		return 2
@@ -334,7 +340,7 @@ func applyLevel(a *sliderAction, level float32) {
 	case actApp:
 		app, _ := a.settings["app"].(string)
 		setVolume(volApp, app, "", level)
-	case actSbMic, actSbSound:
+	case actSbMic, actSbSound, actSbPc:
 		which := sbWhich(a)
 		sbMu.Lock()
 		sbLevels[which] = level

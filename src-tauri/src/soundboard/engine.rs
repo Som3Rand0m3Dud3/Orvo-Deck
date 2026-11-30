@@ -72,6 +72,10 @@ pub struct Levels {
 	/// Mixer meters (peak dBFS).
 	pub meter_sound: AtomicU32,
 	pub meter_mix: AtomicU32,
+	/// PC audio (other apps) into the virtual mic: on/off, fader, and the queue it arrives in.
+	pub pc_on: AtomicBool,
+	pub pc_gain: AtomicU32,
+	pub pc_in: Arc<Mutex<Option<StereoProd>>>,
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +123,8 @@ pub struct Engine {
 	pub status: Arc<Mutex<EngineStatus>>,
 	/// key -> number of outputs still playing it (for the UI)
 	pub playing: Arc<Mutex<HashMap<String, usize>>>,
+	/// captures other apps' sound for the virtual mic
+	pub pc: super::pcaudio::PcAudio,
 }
 
 pub fn is_cable_input(name: &str) -> bool {
@@ -154,7 +160,9 @@ impl Engine {
 				.spawn(move || audio_thread(rx, levels, status, voices, playing, fx))
 				.expect("soundboard thread");
 		}
+		let pc = super::pcaudio::PcAudio::new(levels.pc_in.clone());
 		Engine {
+			pc,
 			ctl,
 			fx,
 			voices,
@@ -195,6 +203,7 @@ fn audio_thread(
 	while let Ok(ctl) = rx.recv() {
 		// Always tear down first: device changes rebuild everything.
 		streams.clear();
+		*levels.pc_in.lock().unwrap() = None;
 		voices.lock().unwrap().clear();
 		playing.lock().unwrap().clear();
 		match ctl {
@@ -264,8 +273,11 @@ fn open_all(
 			}
 			None => None,
 		};
+		// PC audio: 48 kHz stereo from the capture thread, up to half a second queued
+		let (pc_prod, pc_cons) = HeapRb::<f32>::new(PC_RATE as usize).split();
+		*levels.pc_in.lock().unwrap() = Some(pc_prod);
 		let (tx, rx) = channel();
-		let stream = open_output(&cable, rx, mic_ring, levels.clone(), true, playing.clone())?;
+		let stream = open_output(&cable, rx, mic_ring, Some(pc_cons), levels.clone(), true, playing.clone())?;
 		stream.play()?;
 		streams.push(stream);
 		voices.lock().unwrap().push(tx);
@@ -280,7 +292,7 @@ fn open_all(
 	if let Some(monitor) = monitor {
 		st.monitor_name = monitor.name().ok();
 		let (tx, rx) = channel();
-		match open_output(&monitor, rx, monitor_mic, levels.clone(), false, playing.clone()) {
+		match open_output(&monitor, rx, monitor_mic, None, levels.clone(), false, playing.clone()) {
 			Ok(stream) => {
 				stream.play()?;
 				streams.push(stream);
@@ -293,6 +305,7 @@ fn open_all(
 }
 
 type MicCons = ringbuf::HeapCons<f32>;
+pub type StereoProd = ringbuf::HeapProd<f32>;
 type MicProd = ringbuf::HeapProd<f32>;
 
 /// The mic is cleaned up at 48 kHz (what RNNoise needs) whatever rate the mic runs at.
@@ -427,12 +440,14 @@ fn open_output(
 	device: &cpal::Device,
 	rx: Receiver<VoiceCmd>,
 	mic: Option<(MicCons, u32)>,
+	pc: Option<MicCons>,
 	levels: Arc<Levels>,
 	is_virtual: bool,
 	playing: Arc<Mutex<HashMap<String, usize>>>,
 ) -> anyhow::Result<cpal::Stream> {
 	let config = device.default_output_config()?;
-	let mixer = Mixer::new(config.sample_rate().0, config.channels() as usize, rx, mic, levels, is_virtual, playing);
+	let mut mixer = Mixer::new(config.sample_rate().0, config.channels() as usize, rx, mic, levels, is_virtual, playing);
+	mixer.pc = pc.map(|c| StereoReader::new(c, PC_RATE, config.sample_rate().0));
 	Ok(match config.sample_format() {
 		cpal::SampleFormat::F32 => build_output::<f32>(device, &config.into(), mixer)?,
 		cpal::SampleFormat::I16 => build_output::<i16>(device, &config.into(), mixer)?,
@@ -464,6 +479,7 @@ pub struct Mixer {
 	rx: Receiver<VoiceCmd>,
 	voices: Vec<Voice>,
 	mic: Option<MicReader>,
+	pc: Option<StereoReader>,
 	levels: Arc<Levels>,
 	is_virtual: bool,
 	playing: Arc<Mutex<HashMap<String, usize>>>,
@@ -482,6 +498,7 @@ impl Mixer {
 			rx,
 			voices: Vec::new(),
 			mic: mic.map(|(cons, mic_rate)| MicReader::new(cons, mic_rate, rate)),
+			pc: None,
 			levels,
 			is_virtual,
 			playing,
@@ -619,6 +636,18 @@ impl Mixer {
 				}
 			}
 		}
+		// 4. PC audio (other apps), virtual mic only: you already hear it on your PC
+		if let Some(pc) = &mut self.pc {
+			let on = self.levels.pc_on.load(Ordering::Relaxed);
+			let g = load(&self.levels.pc_gain);
+			for n in 0..frames {
+				let (l, r) = pc.next();
+				if on {
+					self.sb[n * 2] += l * g;
+					self.sb[n * 2 + 1] += r * g;
+				}
+			}
+		}
 		if self.is_virtual {
 			if !self.out_fx.is_empty() {
 				self.out_fx.process(&mut self.sb);
@@ -729,6 +758,65 @@ impl MicReader {
 			self.frac -= 1.0;
 		}
 		self.a + (self.b - self.a) * self.frac as f32
+	}
+}
+
+/// PC audio arrives at 48 kHz stereo.
+pub const PC_RATE: u32 = 48_000;
+
+/// Reads interleaved stereo at the output's rate; same idea as `MicReader`, with a bit more
+/// slack because app audio arrives in 10 ms packets.
+struct StereoReader {
+	cons: MicCons,
+	step: f64,
+	frac: f64,
+	a: (f32, f32),
+	b: (f32, f32),
+	priming: bool,
+	low: usize,
+	high: usize,
+}
+
+impl StereoReader {
+	fn new(cons: MicCons, in_rate: u32, out_rate: u32) -> Self {
+		StereoReader {
+			cons,
+			step: in_rate as f64 / out_rate as f64,
+			frac: 0.0,
+			a: (0.0, 0.0),
+			b: (0.0, 0.0),
+			priming: true,
+			low: in_rate as usize * 2 / 50,   // 20 ms of stereo samples
+			high: in_rate as usize * 2 / 10,  // 100 ms
+		}
+	}
+	fn next(&mut self) -> (f32, f32) {
+		let queued = self.cons.occupied_len();
+		if self.priming {
+			if queued < self.low {
+				return (0.0, 0.0);
+			}
+			self.priming = false;
+		}
+		if queued > self.high {
+			let skip = (queued - self.low) & !1;
+			self.cons.skip(skip);
+		}
+		self.frac += self.step;
+		while self.frac >= 1.0 {
+			if self.cons.occupied_len() < 2 {
+				self.priming = true;
+				self.frac = 0.0;
+				return (0.0, 0.0);
+			}
+			let l = self.cons.try_pop().unwrap_or(0.0);
+			let r = self.cons.try_pop().unwrap_or(0.0);
+			self.a = self.b;
+			self.b = (l, r);
+			self.frac -= 1.0;
+		}
+		let t = self.frac as f32;
+		(self.a.0 + (self.b.0 - self.a.0) * t, self.a.1 + (self.b.1 - self.a.1) * t)
 	}
 }
 

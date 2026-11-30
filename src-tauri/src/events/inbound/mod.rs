@@ -2,7 +2,7 @@ pub(crate) mod devices;
 mod misc;
 mod property_inspector;
 mod settings;
-mod states;
+pub mod states;
 
 use crate::{
 	shared::ActionContext,

@@ -10,6 +10,7 @@ pub mod effects;
 pub mod engine;
 pub mod fx;
 pub mod online;
+pub mod pcaudio;
 pub mod pth;
 pub mod render;
 
@@ -126,6 +127,22 @@ pub struct Config {
 	/// AI voices (RVC models) the user added.
 	#[serde(default)]
 	pub ai_voices: Vec<ai::AiVoice>,
+	/// PC audio into the virtual mic: on/off, fader, and which apps.
+	#[serde(default)]
+	pub pc_on: bool,
+	#[serde(default = "half")]
+	pub pc_gain: f32,
+	/// true: every app except `pc_excluded`; false: only `pc_apps`
+	#[serde(default)]
+	pub pc_everything: bool,
+	#[serde(default)]
+	pub pc_apps: Vec<String>,
+	#[serde(default = "default_pc_excluded")]
+	pub pc_excluded: Vec<String>,
+}
+
+fn default_pc_excluded() -> Vec<String> {
+	pcaudio::DEFAULT_EXCLUDED.iter().map(|s| s.to_string()).collect()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -165,6 +182,8 @@ struct State {
 	raw: HashMap<String, Clip>,
 	/// the voice before a "hold" key took over
 	held_from: Option<String>,
+	/// PC audio on/off before a "hold" key took over
+	pc_held_from: Option<bool>,
 	engine: Option<Engine>,
 	loaded: bool,
 }
@@ -176,6 +195,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
 		clips: HashMap::new(),
 		raw: HashMap::new(),
 		held_from: None,
+		pc_held_from: None,
 		engine: None,
 		loaded: false,
 	})
@@ -240,6 +260,14 @@ fn apply_levels(st: &State) {
 		store(&l.out_gain, c.out_gain.clamp(0.0, 2.0));
 		l.out_mute.store(c.out_mute, std::sync::atomic::Ordering::Relaxed);
 		l.sound_mute.store(c.sound_mute, std::sync::atomic::Ordering::Relaxed);
+		l.pc_on.store(c.pc_on, std::sync::atomic::Ordering::Relaxed);
+		store(&l.pc_gain, c.pc_gain.clamp(0.0, 2.0));
+		engine.pc.set_targets(pcaudio::Targets {
+			on: c.pc_on,
+			everything: c.pc_everything,
+			apps: c.pc_apps.clone(),
+			excluded: c.pc_excluded.clone(),
+		});
 		let want = engine::Chains {
 			voice: active_voice_chain(c),
 			sound: c.sound_fx.clone(),
@@ -260,6 +288,7 @@ fn send_levels_to_plugin(c: &Config) {
 		"sound": c.sound_gain.min(1.0),
 		"monitor": c.monitor_gain.min(1.0),
 		"master": c.master_gain.min(1.0),
+		"pc": c.pc_gain.min(1.0),
 	});
 	tauri::async_runtime::spawn(async move {
 		let _ = crate::events::outbound::orvo_send_to_plugin(crate::events::frontend::pad::NINEDECK_PLUGIN, &msg).await;
@@ -290,7 +319,7 @@ fn restart(st: &mut State) {
 pub fn init() {
 	let mut st = STATE.lock().unwrap();
 	load(&mut st);
-	if !st.sounds.is_empty() && st.config.enabled {
+	if (!st.sounds.is_empty() || st.config.pc_on) && st.config.enabled {
 		restart(&mut st);
 	}
 	let config = st.config.clone();
@@ -299,6 +328,8 @@ pub fn init() {
 	send_levels_to_plugin(&config);
 	std::thread::sleep(std::time::Duration::from_secs(5));
 	send_levels_to_plugin(&config);
+	// PC audio keys show whether it is on
+	show_pc_keys(config.pc_on);
 }
 
 static LEVEL_SAVE: LazyLock<Mutex<Option<std::time::Instant>>> = LazyLock::new(|| Mutex::new(None));
@@ -313,6 +344,7 @@ pub fn set_level(which: &str, value: f32) {
 		"sound" => st.config.sound_gain = value,
 		"monitor" => st.config.monitor_gain = value,
 		"master" => st.config.master_gain = value,
+		"pc" => st.config.pc_gain = value,
 		_ => return,
 	}
 	apply_levels(&st);
@@ -321,7 +353,7 @@ pub fn set_level(which: &str, value: f32) {
 	if let Some(app) = crate::APP_HANDLE.get() {
 		let _ = app.emit(
 			"soundboard_levels",
-			serde_json::json!({ "mic_gain": c.mic_gain, "sound_gain": c.sound_gain, "monitor_gain": c.monitor_gain, "master_gain": c.master_gain }),
+			serde_json::json!({ "mic_gain": c.mic_gain, "sound_gain": c.sound_gain, "monitor_gain": c.monitor_gain, "master_gain": c.master_gain, "pc_gain": c.pc_gain }),
 		);
 	}
 	// save once the slider rests
@@ -429,6 +461,8 @@ pub const VOICE_ACTION: &str = "com.ninedeck.device.voice";
 pub const VOICE_OFF_ACTION: &str = "com.ninedeck.device.voiceoff";
 pub const VOICE_NEXT_ACTION: &str = "com.ninedeck.device.voicenext";
 pub const VOICE_MUTE_ACTION: &str = "com.ninedeck.device.voicemute";
+/// "PC audio to mic" key: toggle or hold.
+pub const PC_ACTION: &str = "com.ninedeck.device.pcaudio";
 
 /// Every voice you can switch to: the built-in presets, then your saved ones.
 fn voice_ids(c: &Config) -> Vec<String> {
@@ -520,6 +554,15 @@ fn on_voice_key(action_uuid: &str, settings: &serde_json::Value, down: bool) {
 
 /// A pad key was released: "hold" voice keys switch back.
 pub fn on_key_up(action_uuid: &str, settings: &serde_json::Value) {
+	if action_uuid == PC_ACTION {
+		std::thread::spawn(|| {
+			let back = STATE.lock().unwrap().pc_held_from.take();
+			if let Some(back) = back {
+				set_pc(back);
+			}
+		});
+		return;
+	}
 	if action_uuid == VOICE_ACTION {
 		let (a, s) = (action_uuid.to_owned(), settings.clone());
 		std::thread::spawn(move || on_voice_key(&a, &s, false));
@@ -527,6 +570,19 @@ pub fn on_key_up(action_uuid: &str, settings: &serde_json::Value) {
 }
 
 pub fn on_key_down(action_uuid: &str, settings: &serde_json::Value) {
+	if action_uuid == PC_ACTION {
+		let hold = settings.get("mode").and_then(|v| v.as_str()) == Some("hold");
+		std::thread::spawn(move || {
+			let now = STATE.lock().unwrap().config.pc_on;
+			if hold {
+				STATE.lock().unwrap().pc_held_from = Some(now);
+				set_pc(true);
+			} else {
+				set_pc(!now);
+			}
+		});
+		return;
+	}
 	if matches!(action_uuid, VOICE_ACTION | VOICE_OFF_ACTION | VOICE_NEXT_ACTION | VOICE_MUTE_ACTION) {
 		let (a, s) = (action_uuid.to_owned(), settings.clone());
 		std::thread::spawn(move || on_voice_key(&a, &s, true));
@@ -871,11 +927,60 @@ pub fn sb_stop_all() {
 	}
 }
 
+/// Turns PC audio into the mic on or off (pad key or app), starting the audio if needed.
+pub fn set_pc(on: bool) {
+	let mut st = STATE.lock().unwrap();
+	load(&mut st);
+	st.config.pc_on = on;
+	if on && (st.engine.is_none() || !st.config.enabled) {
+		st.config.enabled = true;
+		restart(&mut st);
+	} else {
+		apply_levels(&st);
+	}
+	save(&st);
+	drop(st);
+	notify();
+	show_pc_keys(on);
+}
+
+/// Every "PC audio to mic" key shows on (lit) or off.
+fn show_pc_keys(on: bool) {
+	tauri::async_runtime::spawn(async move {
+		crate::events::inbound::states::orvo_set_action_state(PC_ACTION, on as u16).await;
+	});
+}
+
+#[derive(Serialize)]
+pub struct PcApps {
+	apps: Vec<pcaudio::AudioApp>,
+	capturing: Vec<String>,
+	error: Option<String>,
+	meter_db: f32,
+}
+
+/// Apps with sound right now, for the PC audio picker (plus what is being captured).
+#[command]
+pub async fn sb_pc_apps() -> PcApps {
+	let apps = tokio::task::spawn_blocking(pcaudio::list_apps).await.unwrap_or_default();
+	let st = STATE.lock().unwrap();
+	let (capturing, error, meter_db) = match &st.engine {
+		Some(e) => (
+			e.pc.shared.capturing.lock().unwrap().clone(),
+			e.pc.shared.error.lock().unwrap().clone(),
+			e.pc.meter_db(),
+		),
+		None => (Vec::new(), None, -120.0),
+	};
+	PcApps { apps, capturing, error, meter_db }
+}
+
 #[command]
 pub fn sb_set_config(config: Config) {
 	let mut st = STATE.lock().unwrap();
 	load(&mut st);
 	let devices_changed = routing(&st.config) != routing(&config) || st.config.enabled != config.enabled;
+	let pc_changed = st.config.pc_on != config.pc_on;
 	st.config = config;
 	save(&st);
 	if devices_changed || st.engine.is_none() {
@@ -884,6 +989,9 @@ pub fn sb_set_config(config: Config) {
 		apply_levels(&st);
 	}
 	send_levels_to_plugin(&st.config);
+	if pc_changed {
+		show_pc_keys(st.config.pc_on);
+	}
 }
 
 /// "Hear myself": your cleaned-up voice in your headphones while tuning (not saved).
@@ -904,6 +1012,7 @@ pub struct MeterReading {
 	running: bool,
 	sound_db: f32,
 	mix_db: f32,
+	pc_db: f32,
 }
 
 /// Live mic meter for the Your mic card.
@@ -922,6 +1031,7 @@ pub fn sb_meter() -> MeterReading {
 				running: e.status.lock().unwrap().mic_name.is_some(),
 				sound_db: get(&l.meter_sound),
 				mix_db: get(&l.meter_mix),
+				pc_db: if l.pc_on.load(std::sync::atomic::Ordering::Relaxed) { e.pc.meter_db() } else { -120.0 },
 			}
 		}
 		None => MeterReading {
@@ -932,6 +1042,7 @@ pub fn sb_meter() -> MeterReading {
 			running: false,
 			sound_db: -120.0,
 			mix_db: -120.0,
+			pc_db: -120.0,
 		},
 	}
 }

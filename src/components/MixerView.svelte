@@ -7,6 +7,7 @@
 	import FloppyDisk from "phosphor-svelte/lib/FloppyDisk";
 	import Headphones from "phosphor-svelte/lib/Headphones";
 	import Microphone from "phosphor-svelte/lib/Microphone";
+	import Monitor from "phosphor-svelte/lib/Monitor";
 	import Plus from "phosphor-svelte/lib/Plus";
 	import SpeakerHigh from "phosphor-svelte/lib/SpeakerHigh";
 	import X from "phosphor-svelte/lib/X";
@@ -23,17 +24,18 @@
 		updateConfig,
 		voiceIcon,
 		type EffectSpec,
+		type PcApp,
 		type SoundboardConfig,
 	} from "$lib/soundboard";
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { onDestroy, onMount } from "svelte";
 
-	type StripId = "voice" | "sound" | "out";
+	type StripId = "voice" | "sound" | "pc" | "out";
 	let selected: StripId = "voice";
 	try {
 		const s = localStorage.getItem("orvo-mixer-strip");
-		if (s == "voice" || s == "sound" || s == "out") selected = s;
+		if (s == "voice" || s == "sound" || s == "pc" || s == "out") selected = s;
 	} catch {}
 	$: try {
 		localStorage.setItem("orvo-mixer-strip", selected);
@@ -45,8 +47,8 @@
 	onMount(() => refreshSoundboard());
 
 	// meters
-	type Meter = { out_db: number; sound_db: number; mix_db: number; running: boolean };
-	let meter: Meter = { out_db: -120, sound_db: -120, mix_db: -120, running: false };
+	type Meter = { out_db: number; sound_db: number; mix_db: number; pc_db: number; running: boolean };
+	let meter: Meter = { out_db: -120, sound_db: -120, mix_db: -120, pc_db: -120, running: false };
 	const timer = setInterval(async () => {
 		meter = await invoke<Meter>("sb_meter").catch(() => meter);
 	}, 60);
@@ -63,7 +65,7 @@
 	const lit = (dbv: number) => Math.round(Math.max(0, Math.min(1, (dbv + 60) / 60)) * SEGS);
 
 	// strips
-	const FX_KEY: { [k in StripId]: "voice_fx" | "sound_fx" | "out_fx" } = { voice: "voice_fx", sound: "sound_fx", out: "out_fx" };
+	const FX_KEY: { [k in StripId]?: "voice_fx" | "sound_fx" | "out_fx" } = { voice: "voice_fx", sound: "sound_fx", out: "out_fx" };
 	$: strips = config
 		? [
 				{
@@ -87,6 +89,16 @@
 					fx: config.sound_fx ?? [],
 				},
 				{
+					id: "pc" as StripId,
+					name: "PC audio",
+					sub: !config.pc_on ? "Off" : config.pc_everything ? "Everything" : `${config.pc_apps?.length ?? 0} app${config.pc_apps?.length == 1 ? "" : "s"}`,
+					gainKey: "pc_gain" as const,
+					gain: config.pc_gain ?? 0.6,
+					muted: !config.pc_on,
+					db: meter.pc_db,
+					fx: [] as EffectSpec[],
+				},
+				{
 					id: "out" as StripId,
 					name: "Virtual mic",
 					sub: "What others hear",
@@ -102,13 +114,16 @@
 		if (!config) return;
 		if (id == "voice") updateConfig({ mic_on: !config.mic_on });
 		else if (id == "sound") updateConfig({ sound_mute: !config.sound_mute });
+		else if (id == "pc") updateConfig({ pc_on: !config.pc_on });
 		else updateConfig({ out_mute: !config.out_mute });
 	}
 
 	// effects of the selected strip
-	$: chain = config ? ((config[FX_KEY[selected]] as EffectSpec[]) ?? []) : [];
+	$: chain = config && FX_KEY[selected] ? ((config[FX_KEY[selected]!] as EffectSpec[]) ?? []) : [];
 	function setChain(next: EffectSpec[]) {
-		const patch: Partial<SoundboardConfig> = { [FX_KEY[selected]]: next };
+		const key = FX_KEY[selected];
+		if (!key) return;
+		const patch: Partial<SoundboardConfig> = { [key]: next };
 		// your own effects and the voice changer don't mix: editing them turns the voice off
 		if (selected == "voice" && config?.voice_preset != "off") patch.voice_preset = "off";
 		updateConfig(patch);
@@ -157,6 +172,40 @@
 	}
 
 	$: stripName = strips.find((s) => s.id == selected)?.name ?? "";
+
+	// PC audio: apps with sound right now (refreshed while the PC audio strip is open)
+	let pcApps: PcApp[] = [];
+	let pcCapturing: string[] = [];
+	let pcError: string | null = null;
+	async function loadPcApps() {
+		const r = await invoke<{ apps: PcApp[]; capturing: string[]; error: string | null }>("sb_pc_apps").catch(() => null);
+		if (r) ({ apps: pcApps, capturing: pcCapturing, error: pcError } = r);
+	}
+	let pcTimer: ReturnType<typeof setInterval> | null = null;
+	$: if (selected == "pc" && !pcTimer) {
+		loadPcApps();
+		pcTimer = setInterval(loadPcApps, 2000);
+	} else if (selected != "pc" && pcTimer) {
+		clearInterval(pcTimer);
+		pcTimer = null;
+	}
+	onDestroy(() => pcTimer && clearInterval(pcTimer));
+	// chosen / left-out apps that aren't making sound right now still show, so they can be unticked
+	$: pcList = config
+		? [
+				...pcApps,
+				...(config.pc_everything ? (config.pc_excluded ?? []) : (config.pc_apps ?? []))
+					.filter((exe) => !pcApps.some((a) => a.exe == exe))
+					.map((exe) => ({ exe, name: exe.replace(/\.exe$/i, ""), active: false, away: true })),
+			]
+		: [];
+	function toggleApp(exe: string) {
+		if (!config) return;
+		const key = config.pc_everything ? "pc_excluded" : "pc_apps";
+		const list = config[key] ?? [];
+		updateConfig({ [key]: list.includes(exe) ? list.filter((x) => x != exe) : [...list, exe] });
+	}
+	$: picked = (exe: string) => (config?.pc_everything ? !(config.pc_excluded ?? []).includes(exe) : (config?.pc_apps ?? []).includes(exe));
 	const pct = (v: number) => Math.round(v * 100);
 </script>
 
@@ -186,7 +235,7 @@
 							{#if strip.id == "voice"}<Microphone size="18" class="text-neutral-300" />{:else if strip.id == "sound"}<SpeakerHigh
 									size="18"
 									class="text-neutral-300"
-								/>{:else}<ArrowRight size="18" class="text-neutral-300" />{/if}
+								/>{:else if strip.id == "pc"}<Monitor size="18" class="text-neutral-300" />{:else}<ArrowRight size="18" class="text-neutral-300" />{/if}
 							<span class="flex flex-col">
 								<span class="text-sm font-semibold text-neutral-100">{strip.name}</span>
 								<span class="text-[11px] text-neutral-400">{strip.sub}</span>
@@ -198,8 +247,8 @@
 									? 'bg-red-950/60 border-red-800 text-red-300'
 									: 'bg-neutral-800 border-neutral-600 text-neutral-300'}"
 								aria-pressed={strip.muted}
-								title={strip.muted ? "Muted: click to unmute" : "Mute"}
-								on:click={() => toggleMute(strip.id)}>M</button
+								title={strip.id == "pc" ? (strip.muted ? "Off: click to send PC audio into the mic" : "On: click to stop") : strip.muted ? "Muted: click to unmute" : "Mute"}
+								on:click={() => toggleMute(strip.id)}>{strip.id == "pc" ? (strip.muted ? "Off" : "On") : "M"}</button
 							>
 							{#if strip.id == "voice"}
 								<button
@@ -245,6 +294,24 @@
 							<div class="w-2"></div>
 						</div>
 						<div class="text-center text-xl font-bold tabular-nums text-neutral-100">{pct(strip.gain)}%</div>
+						{#if strip.id == "pc"}
+						<div class="flex flex-col gap-1.5">
+							<span class="text-[11px] font-semibold tracking-wider uppercase text-neutral-400">Apps</span>
+							{#if config.pc_everything}
+								<span class="text-xs text-neutral-300">Everything{(config.pc_excluded?.length ?? 0) ? ` except ${config.pc_excluded.length}` : ""}</span>
+							{:else}
+								{#each (config.pc_apps ?? []).slice(0, 4) as exe}
+									<span class="text-xs text-neutral-300 truncate">{exe.replace(/\.exe$/i, "")}</span>
+								{:else}
+									<span class="text-xs text-neutral-500">None picked</span>
+								{/each}
+							{/if}
+							<button
+								class="flex items-center justify-center gap-1.5 h-8 rounded-lg border border-dashed border-neutral-600 text-xs text-neutral-400 hover:text-neutral-100"
+								on:click={() => (selected = "pc")}>Pick apps</button
+							>
+						</div>
+						{:else}
 						<div class="flex flex-col gap-1.5">
 							<span class="text-[11px] font-semibold tracking-wider uppercase text-neutral-400">Effects</span>
 							{#each strip.fx as e (e.id)}
@@ -268,12 +335,73 @@
 								}}><Plus size="13" /> Add effect</button
 							>
 						</div>
+						{/if}
 					</section>
 				{/each}
 			</div>
 			<p class="text-xs text-neutral-500">Double-click a fader to reset it to 100%.</p>
 		</div>
 
+		{#if selected == "pc"}
+		<section aria-label="PC audio" class="flex flex-col gap-4 grow min-w-[30rem] p-5 rounded-2xl bg-neutral-900 border border-neutral-700">
+			<div class="flex flex-wrap items-center gap-3">
+				<div class="grow min-w-[14rem]">
+					<h2 class="text-lg font-bold text-neutral-100">PC audio · apps</h2>
+					<p class="text-sm text-neutral-400">Sound from these apps goes into the virtual mic, so others hear it. You keep hearing it normally.</p>
+				</div>
+				<button
+					class="px-4 h-9 rounded-lg text-sm font-semibold border {config.pc_on ? 'text-white border-transparent' : 'text-neutral-200 bg-neutral-800 border-neutral-600 hover:bg-neutral-700'}"
+					style={config.pc_on ? "background: var(--orvo-accent)" : ""}
+					aria-pressed={config.pc_on}
+					on:click={() => updateConfig({ pc_on: !config?.pc_on })}>{config.pc_on ? "On: sending to mic" : "Off"}</button
+				>
+			</div>
+			<div class="flex gap-1 p-1 w-fit rounded-xl bg-neutral-950/60 border border-neutral-700" role="radiogroup" aria-label="Which apps">
+				{#each [{ v: false, label: "Chosen apps" }, { v: true, label: "Everything" }] as m}
+					<button
+						role="radio"
+						aria-checked={config.pc_everything == m.v}
+						class="px-3.5 h-8 rounded-lg text-sm {config.pc_everything == m.v ? 'text-white' : 'text-neutral-300 hover:text-neutral-100'}"
+						style={config.pc_everything == m.v ? "background: var(--orvo-accent)" : ""}
+						on:click={() => updateConfig({ pc_everything: m.v })}>{m.label}</button
+					>
+				{/each}
+			</div>
+			<p class="text-sm text-neutral-400">
+				{config.pc_everything
+					? "Every app's sound goes in, except the ones you tick below. Voice-chat apps (Discord, Teams, Zoom…) start ticked so friends never hear themselves echoed."
+					: "Only the apps you tick go in. Play something in an app to see it here."}
+			</p>
+			{#if pcError}<p class="text-sm text-amber-300">{pcError}</p>{/if}
+			<div class="flex flex-col gap-1.5">
+				<span class="text-[11px] font-semibold tracking-wider uppercase text-neutral-400">{config.pc_everything ? "Leave out" : "Send to mic"}</span>
+				{#each pcList as app (app.exe)}
+					{@const on = config.pc_everything ? !picked(app.exe) : picked(app.exe)}
+					<label class="flex items-center gap-3 px-3 py-2 rounded-xl border cursor-pointer {on ? 'bg-[#1D2A44] border-[#3B5A95]' : 'bg-neutral-800/60 border-neutral-700 hover:border-neutral-500'}">
+						<input type="checkbox" checked={on} on:change={() => toggleApp(app.exe)} class="w-4 h-4 accent-[#4F8CFF]" />
+						<span class="flex flex-col grow min-w-0">
+							<span class="text-sm text-neutral-100 truncate">{app.name}</span>
+							<span class="text-[11px] text-neutral-500 truncate">{app.exe}</span>
+						</span>
+						{#if pcCapturing.includes(app.exe) && config.pc_on}
+							<span class="text-[11px] font-semibold" style="color: var(--orvo-accent)">● in mic</span>
+						{:else if app.active}
+							<span class="text-[11px] text-neutral-400">playing</span>
+						{:else if "away" in app}
+							<span class="text-[11px] text-neutral-500">not running</span>
+						{/if}
+					</label>
+				{:else}
+					<p class="text-sm text-neutral-500">No apps are making sound right now.</p>
+				{/each}
+			</div>
+			<p class="text-xs text-neutral-500">
+				On your pad: put <strong class="text-neutral-300">PC audio to mic</strong> on a key (press for on/off, or hold), or <strong class="text-neutral-300"
+					>PC audio volume</strong
+				> on a slider or knob. Both are in the actions panel's Soundboard tab. Needs Windows 10 (2004) or newer.
+			</p>
+		</section>
+		{:else}
 		<section aria-label="Effects" class="relative flex flex-col gap-4 grow min-w-[30rem] p-5 rounded-2xl bg-neutral-900 border border-neutral-700">
 			<div class="flex flex-wrap items-center gap-2">
 				<div class="grow min-w-[14rem]">
@@ -477,6 +605,7 @@
 				</form>
 			{/if}
 		</section>
+		{/if}
 	{/if}
 </div>
 

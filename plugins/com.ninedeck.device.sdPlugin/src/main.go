@@ -146,6 +146,7 @@ func main() {
 			SbSound    *float64  `json:"sound"`
 			SbMonitor  *float64  `json:"monitor"`
 			SbMaster   *float64  `json:"master"`
+			SbPc       *float64  `json:"pc"`
 		}
 		json.Unmarshal(msg, &ev)
 		switch ev.Event {
@@ -184,7 +185,7 @@ func main() {
 				padsMu.Unlock()
 			}
 		case "orvoSoundboardLevels":
-			setSoundboardLevels(map[string]*float64{"mic": ev.SbMic, "sound": ev.SbSound, "monitor": ev.SbMonitor, "master": ev.SbMaster})
+			setSoundboardLevels(map[string]*float64{"mic": ev.SbMic, "sound": ev.SbSound, "monitor": ev.SbMonitor, "master": ev.SbMaster, "pc": ev.SbPc})
 		case "orvoPageImages":
 			go storePage(ev.Device, ev.Profile, ev.Images)
 		case "orvoPadStatusRequest":
