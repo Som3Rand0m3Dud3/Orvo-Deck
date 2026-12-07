@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Orvo Studio
+Comment={{comment}}
+Exec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+StartupWMClass=orvo-studio

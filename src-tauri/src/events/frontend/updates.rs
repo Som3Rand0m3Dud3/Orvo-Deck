@@ -37,7 +37,49 @@ fn installer_for_this_os(assets: &[serde_json::Value]) -> Option<String> {
 	} else if cfg!(target_os = "macos") {
 		pick(&|n| n.ends_with(".dmg"))
 	} else {
-		pick(&|n| n.ends_with(".appimage")).or_else(|| pick(&|n| n.ends_with(".deb")))
+		match linux_kind() {
+			LinuxKind::AppImage(_) => pick(&|n| n.ends_with(".appimage")),
+			LinuxKind::Pacman => pick(&|n| n.ends_with(".pkg.tar.zst")),
+			LinuxKind::Deb => pick(&|n| n.ends_with(".deb")),
+			LinuxKind::Rpm => pick(&|n| n.ends_with(".rpm")),
+			LinuxKind::Other => None,
+		}
+	}
+}
+
+/// How Orvo Studio was installed on Linux: that decides which file an update needs and how it goes in.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum LinuxKind {
+	AppImage(std::path::PathBuf),
+	Pacman,
+	Deb,
+	Rpm,
+	Other,
+}
+
+fn linux_kind() -> LinuxKind {
+	if let Some(p) = std::env::var_os("APPIMAGE") {
+		return LinuxKind::AppImage(p.into());
+	}
+	let Ok(exe) = std::env::current_exe() else { return LinuxKind::Other };
+	let owns = |cmd: &str, args: &[&str]| {
+		std::process::Command::new(cmd)
+			.args(args)
+			.arg(&exe)
+			.stdout(std::process::Stdio::null())
+			.stderr(std::process::Stdio::null())
+			.status()
+			.map(|s| s.success())
+			.unwrap_or(false)
+	};
+	if owns("pacman", &["-Qqo"]) {
+		LinuxKind::Pacman
+	} else if owns("dpkg", &["-S"]) {
+		LinuxKind::Deb
+	} else if owns("rpm", &["-qf"]) {
+		LinuxKind::Rpm
+	} else {
+		LinuxKind::Other
 	}
 }
 
@@ -105,11 +147,60 @@ pub async fn install(app: &AppHandle, tag: &str) -> Result<(), anyhow::Error> {
 		return Err(anyhow::anyhow!("Version {tag} was not found"));
 	};
 
-	// No installer for this computer (or not Windows): open the release page instead.
-	let Some(url) = release.installer.filter(|_| cfg!(windows)) else {
+	// No installer for this computer: open the release page instead.
+	let Some(url) = release.installer.filter(|_| cfg!(any(windows, target_os = "linux"))) else {
 		open::that_detached(&release.page)?;
 		return Ok(());
 	};
+
+	#[cfg(target_os = "linux")]
+	return install_linux(app, tag, &url).await;
+
+	#[cfg(not(target_os = "linux"))]
+	install_windows(app, tag, &url).await
+}
+
+/// Linux: the package goes in through the system's package manager (you are asked for your password
+/// once, by your desktop), or an AppImage replaces itself; then Orvo Studio restarts on the new version.
+#[cfg(target_os = "linux")]
+async fn install_linux(app: &AppHandle, tag: &str, url: &str) -> Result<(), anyhow::Error> {
+	let bytes = reqwest::Client::new().get(url).header("User-Agent", USER_AGENT).send().await?.error_for_status()?.bytes().await?;
+	let file_name = url.rsplit('/').next().unwrap_or("orvo-studio-update").to_owned();
+	let _ = std::fs::write(crate::shared::config_dir().join("orvo-update-pending"), tag);
+	match linux_kind() {
+		LinuxKind::AppImage(path) => {
+			use std::os::unix::fs::PermissionsExt;
+			let new = path.with_extension("new");
+			tokio::fs::write(&new, &bytes).await?;
+			std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+			std::fs::rename(&new, &path)?;
+			std::process::Command::new(&path).spawn()?;
+			app.exit(0);
+			Ok(())
+		}
+		kind => {
+			let file = std::env::temp_dir().join(file_name);
+			tokio::fs::write(&file, &bytes).await?;
+			let f = file.to_string_lossy().to_string();
+			let args: Vec<&str> = match kind {
+				LinuxKind::Pacman => vec!["pacman", "-U", "--noconfirm", &f],
+				LinuxKind::Deb => vec!["apt-get", "install", "-y", "--allow-downgrades", &f],
+				_ => vec!["rpm", "-U", "--oldpackage", "--replacepkgs", &f],
+			};
+			let status = tokio::process::Command::new("pkexec").args(&args).status().await;
+			let _ = std::fs::remove_file(&file);
+			match status {
+				Ok(s) if s.success() => crate::shared::restart(app),
+				Ok(_) => Err(anyhow::anyhow!("The update was not installed (the password was cancelled or the package manager refused it)")),
+				Err(e) => Err(anyhow::anyhow!("Couldn't ask for the password to install the update ({e}): is polkit running?")),
+			}
+		}
+	}
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn install_windows(app: &AppHandle, tag: &str, url: &str) -> Result<(), anyhow::Error> {
+	let url = url.to_owned();
 
 	let bytes = reqwest::Client::new().get(&url).header("User-Agent", USER_AGENT).send().await?.error_for_status()?.bytes().await?;
 	let file_name = url.rsplit('/').next().unwrap_or("OrvoStudio-setup.exe").to_owned();

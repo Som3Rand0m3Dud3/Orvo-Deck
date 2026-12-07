@@ -1,6 +1,6 @@
 [package]
 name = "opendeck"
-version = "0.9.5"
+version = "0.9.6"
 description = "Use stream controllers"
 authors = ["Aman Khanna (nekename)"]
 license = "GPL-3.0-or-later"
@@ -68,6 +68,7 @@ psp = { git = "https://github.com/pewsheen/psp", rev = "d2936425122e26822a2c126e
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+alsa = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = "0.61"

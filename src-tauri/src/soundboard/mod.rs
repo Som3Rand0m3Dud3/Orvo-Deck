@@ -618,6 +618,10 @@ pub struct SoundboardState {
 	playing: Vec<String>,
 	cable_installed: bool,
 	cable_url: &'static str,
+	/// the mic other apps pick ("CABLE Output" on Windows, Orvo's own on Linux)
+	mic_label: &'static str,
+	/// "windows", "linux" or "macos": the setup steps differ
+	os: &'static str,
 	voice_presets: Vec<serde_json::Value>,
 }
 
@@ -626,6 +630,9 @@ pub fn sb_state() -> SoundboardState {
 	let mut st = STATE.lock().unwrap();
 	load(&mut st);
 	let (inputs, outputs) = engine::device_names();
+	#[cfg(target_os = "linux")]
+	let cable_installed = engine::linux::ready();
+	#[cfg(not(target_os = "linux"))]
 	let cable_installed = outputs.iter().any(|n| engine::is_cable_input(n));
 	let (status, playing) = match &st.engine {
 		Some(e) => (e.status.lock().unwrap().clone(), e.playing.lock().unwrap().keys().cloned().collect()),
@@ -640,6 +647,8 @@ pub fn sb_state() -> SoundboardState {
 		playing,
 		cable_installed,
 		cable_url: CABLE_URL,
+		mic_label: if cfg!(target_os = "linux") { engine::linux_mic_label() } else { "CABLE Output" },
+		os: std::env::consts::OS,
 		voice_presets: effects::VOICE_PRESETS
 			.iter()
 			.map(|p| serde_json::json!({ "id": p.id, "name": p.name, "hint": p.hint, "chain": (p.chain)() }))

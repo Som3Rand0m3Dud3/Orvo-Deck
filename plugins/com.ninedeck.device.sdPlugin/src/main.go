@@ -1018,6 +1018,8 @@ func findUF2Drive() string {
 			return c
 		}
 	}
+	// Linux desktops (KDE by default) show the update drive but don't mount it: mount it ourselves
+	mountUF2Drive()
 	return ""
 }
 

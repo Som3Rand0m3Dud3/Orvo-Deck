@@ -14,17 +14,19 @@
 		},
 		"linux": {
 			"deb": {
-				"desktopTemplate": "bundle/opendeck.desktop",
+				"desktopTemplate": "bundle/orvo-studio.desktop",
 				"files": {
 					"/etc/udev/rules.d/40-streamdeck.rules": "bundle/40-streamdeck.rules",
-					"/usr/share/metainfo/opendeck.metainfo.xml": "bundle/opendeck.metainfo.xml"
+					"/etc/udev/rules.d/60-orvo-m1.rules": "bundle/60-orvo-m1.rules",
+					"/usr/share/metainfo/orvo-studio.metainfo.xml": "bundle/orvo-studio.metainfo.xml"
 				}
 			},
 			"rpm": {
-				"desktopTemplate": "bundle/opendeck.desktop",
+				"desktopTemplate": "bundle/orvo-studio.desktop",
 				"files": {
 					"/etc/udev/rules.d/40-streamdeck.rules": "bundle/40-streamdeck.rules",
-					"/usr/share/metainfo/opendeck.metainfo.xml": "bundle/opendeck.metainfo.xml"
+					"/etc/udev/rules.d/60-orvo-m1.rules": "bundle/60-orvo-m1.rules",
+					"/usr/share/metainfo/orvo-studio.metainfo.xml": "bundle/orvo-studio.metainfo.xml"
 				}
 			}
 		},

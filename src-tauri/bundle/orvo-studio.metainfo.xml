@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+	<id>orvo-studio</id>
+	<name>Orvo Studio</name>
+	<summary>Control app for Orvo macro pads and stream controllers</summary>
+	<developer id="orvo"><name>Orvo</name></developer>
+	<launchable type="desktop-id">orvo-studio.desktop</launchable>
+	<url type="vcs-browser">https://github.com/Som3Rand0m3Dud3/Orvo-Deck</url>
+	<url type="homepage">https://github.com/Som3Rand0m3Dud3/Orvo-Deck</url>
+	<metadata_license>CC0-1.0</metadata_license>
+	<project_license>GPL-3.0-or-later</project_license>
+	<description>
+		<p>Orvo Studio runs Orvo macro pads (Orvo M1) and Elgato Stream Deck devices: pages, actions, plugins, a soundboard with a virtual mic, and pad firmware updates. Based on OpenDeck by Aman Khanna.</p>
+	</description>
+	<content_rating type="oars-1.1" />
+</component>

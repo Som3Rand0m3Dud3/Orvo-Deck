@@ -218,7 +218,7 @@
 		<div class="flex flex-col gap-3 shrink-0">
 			<div class="flex items-baseline gap-2">
 				<h1 class="text-xl font-bold text-neutral-100">Mixer</h1>
-				<span class="text-sm text-neutral-400">· goes to “CABLE Output”</span>
+				<span class="text-sm text-neutral-400">· goes to “{state.mic_label}”</span>
 			</div>
 			{#if !state.cable_installed}
 				<p class="max-w-[34rem] text-sm text-amber-300">The virtual mic isn't set up yet: open the Soundboard tab for the one-time setup.</p>

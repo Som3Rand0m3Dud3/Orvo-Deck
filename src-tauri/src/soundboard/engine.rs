@@ -1,6 +1,7 @@
 //! Real-time part of the soundboard: one thread owns the audio streams.
 //!
-//! - Virtual mic output (VB-Cable's "CABLE Input"): your mic + the soundboard.
+//! - Virtual mic output (Windows: VB-Cable's "CABLE Input"; Linux: Orvo's own PipeWire virtual mic):
+//!   your mic + the soundboard.
 //! - Monitor output (your headphones): the soundboard only, so you hear what you play.
 //!
 //! Sounds are decoded once into 48 kHz stereo f32 and shared between both outputs.
@@ -11,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
+#[cfg_attr(target_os = "linux", allow(unused_imports))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
 use ringbuf::HeapRb;
@@ -92,7 +94,10 @@ pub fn store(a: &AtomicU32, v: f32) {
 	a.store(v.to_bits(), Ordering::Relaxed);
 }
 
-/// Which devices to open. `None` means the Windows default.
+/// An open stream (a cpal stream, or on Linux a PipeWire stream): dropping it closes it.
+pub type Held = Box<dyn std::any::Any>;
+
+/// Which devices to open. `None` means the system default.
 #[derive(Clone, Default, PartialEq)]
 pub struct Routing {
 	pub mic: Option<String>,
@@ -127,15 +132,22 @@ pub struct Engine {
 	pub pc: super::pcaudio::PcAudio,
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn is_cable_input(name: &str) -> bool {
 	let n = name.to_lowercase();
 	n.contains("cable input") || n.starts_with("cable in ")
 }
 pub fn is_cable(name: &str) -> bool {
 	let n = name.to_lowercase();
-	n.contains("cable input") || n.contains("cable output") || n.contains("vb-audio")
+	n.contains("cable input") || n.contains("cable output") || n.contains("vb-audio") || n.starts_with("orvo virtual mic")
 }
 
+#[cfg(target_os = "linux")]
+pub fn device_names() -> (Vec<String>, Vec<String>) {
+	linux::device_names()
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn device_names() -> (Vec<String>, Vec<String>) {
 	let host = cpal::default_host();
 	#[allow(deprecated)]
@@ -199,7 +211,7 @@ fn audio_thread(
 	playing: Arc<Mutex<HashMap<String, usize>>>,
 	fx: Arc<Mutex<MicFx>>,
 ) {
-	let mut streams: Vec<cpal::Stream> = Vec::new();
+	let mut streams: Vec<Held> = Vec::new();
 	while let Ok(ctl) = rx.recv() {
 		// Always tear down first: device changes rebuild everything.
 		streams.clear();
@@ -225,11 +237,13 @@ fn audio_thread(
 	}
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 #[allow(deprecated)]
 fn find(devices: impl Iterator<Item = cpal::Device>, pred: impl Fn(&str) -> bool) -> Option<cpal::Device> {
 	devices.into_iter().find(|d| d.name().map(|n| pred(&n)).unwrap_or(false))
 }
 
+#[cfg(not(target_os = "linux"))]
 #[allow(deprecated)]
 fn open_all(
 	routing: &Routing,
@@ -238,9 +252,9 @@ fn open_all(
 	playing: &Arc<Mutex<HashMap<String, usize>>>,
 	fx: &Arc<Mutex<MicFx>>,
 	st: &mut EngineStatus,
-) -> anyhow::Result<Vec<cpal::Stream>> {
+) -> anyhow::Result<Vec<Held>> {
 	let host = cpal::default_host();
-	let mut streams = Vec::new();
+	let mut streams: Vec<Held> = Vec::new();
 
 	// Virtual mic (VB-Cable): mic + sounds.
 	let cable = find(host.output_devices()?, is_cable_input);
@@ -260,7 +274,7 @@ fn open_all(
 				match open_mic(&mic, fx.clone(), levels.clone()) {
 					Ok((stream, cons, listen)) => {
 						stream.play()?;
-						streams.push(stream);
+						streams.push(Box::new(stream));
 						monitor_mic = Some((listen, MIC_RATE));
 						Some((cons, MIC_RATE))
 					}
@@ -279,7 +293,7 @@ fn open_all(
 		let (tx, rx) = channel();
 		let stream = open_output(&cable, rx, mic_ring, Some(pc_cons), levels.clone(), true, playing.clone())?;
 		stream.play()?;
-		streams.push(stream);
+		streams.push(Box::new(stream));
 		voices.lock().unwrap().push(tx);
 	}
 
@@ -295,7 +309,7 @@ fn open_all(
 		match open_output(&monitor, rx, monitor_mic, None, levels.clone(), false, playing.clone()) {
 			Ok(stream) => {
 				stream.play()?;
-				streams.push(stream);
+				streams.push(Box::new(stream));
 				voices.lock().unwrap().push(tx);
 			}
 			Err(e) => log::warn!("soundboard: headphones failed: {e:#}"),
@@ -313,6 +327,7 @@ pub const MIC_RATE: u32 = 48_000;
 
 /// Opens the mic. Returns its stream and two queues of cleaned-up 48 kHz voice:
 /// one for the virtual mic, one for "hear myself".
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn open_mic(device: &cpal::Device, fx: Arc<Mutex<MicFx>>, levels: Arc<Levels>) -> anyhow::Result<(cpal::Stream, MicCons, MicCons)> {
 	let config = device.default_input_config()?;
 	let rate = config.sample_rate().0;
@@ -418,6 +433,7 @@ impl VoiceChain {
 	}
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn build_input<T>(device: &cpal::Device, config: &cpal::StreamConfig, channels: usize, mut chain: VoiceChain) -> anyhow::Result<cpal::Stream>
 where
 	T: SizedSample,
@@ -436,6 +452,7 @@ where
 	)?)
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn open_output(
 	device: &cpal::Device,
 	rx: Receiver<VoiceCmd>,
@@ -457,6 +474,7 @@ fn open_output(
 	})
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn build_output<T>(device: &cpal::Device, config: &cpal::StreamConfig, mut mixer: Mixer) -> anyhow::Result<cpal::Stream>
 where
 	T: SizedSample + FromSample<f32>,
@@ -910,5 +928,351 @@ mod tests {
 			m.fill(&mut buf);
 		}
 		assert!(m.voices.is_empty(), "trimmed end should stop the sound");
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ Linux
+
+/// Linux: every stream goes straight to a PipeWire node through ALSA's "pipewire" device
+/// ("pipewire:NODE=<node>"), which cpal cannot target. Orvo makes its own virtual mic in PipeWire:
+/// a hidden-ish sink that Orvo plays into ("Orvo Virtual Mic input") and a source built from it
+/// ("Orvo Virtual Mic") that Discord, OBS and games pick as their mic. Needs pipewire-pulse
+/// (pactl) and pipewire-alsa, which every PipeWire desktop has.
+#[cfg(target_os = "linux")]
+pub mod linux {
+	use super::*;
+	use alsa::pcm::{Access, Format, HwParams, PCM};
+	use alsa::{Direction, ValueOr};
+	use std::process::Command;
+	use std::thread::JoinHandle;
+
+	pub const VMIC: &str = "orvo_virtual_mic";
+	pub const VMIC_FEED: &str = "orvo_virtual_mic_feed";
+	pub const VMIC_LABEL: &str = "Orvo Virtual Mic";
+	const RATE: u32 = 48_000;
+	/// 256 frames (5.3 ms) per write, 4 of them queued: about 21 ms from the mix to PipeWire.
+	const PERIOD: usize = 256;
+
+	fn pactl(args: &[&str]) -> anyhow::Result<String> {
+		let out = Command::new("pactl").args(args).env("LC_ALL", "C").output().map_err(|e| anyhow::anyhow!("pactl isn't there ({e}): install pipewire-pulse"))?;
+		if !out.status.success() {
+			anyhow::bail!("pactl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+		}
+		Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+	}
+
+	#[derive(serde::Deserialize)]
+	struct Node {
+		name: String,
+		#[serde(default)]
+		description: String,
+		#[serde(default)]
+		properties: HashMap<String, serde_json::Value>,
+	}
+
+	fn list(what: &str) -> Vec<Node> {
+		pactl(&["-f", "json", "list", what]).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+	}
+
+	fn label(n: &Node) -> String {
+		if n.description.is_empty() { n.name.clone() } else { n.description.clone() }
+	}
+
+	/// Real microphones (no monitors, not Orvo's own mic) and real outputs (not Orvo's feed).
+	fn sources() -> Vec<Node> {
+		list("sources")
+			.into_iter()
+			.filter(|n| n.name != VMIC && !n.name.ends_with(".monitor") && n.properties.get("device.class").and_then(|v| v.as_str()) != Some("monitor"))
+			.collect()
+	}
+	fn sinks() -> Vec<Node> {
+		list("sinks").into_iter().filter(|n| n.name != VMIC_FEED).collect()
+	}
+
+	pub fn device_names() -> (Vec<String>, Vec<String>) {
+		(sources().iter().map(label).collect(), sinks().iter().map(label).collect())
+	}
+
+	fn node_for(label_or_name: &str, nodes: Vec<Node>) -> Option<String> {
+		nodes.into_iter().find(|n| label(n) == label_or_name || n.name == label_or_name).map(|n| n.name)
+	}
+
+	/// PipeWire with its pulse and ALSA parts: the virtual mic can work.
+	pub fn ready() -> bool {
+		pactl(&["info"]).map(|i| i.contains("PipeWire")).unwrap_or(false) && PCM::new("pipewire", Direction::Playback, true).is_ok()
+	}
+
+	/// Makes the virtual mic if it isn't there (it stays until you log out, so apps keep it).
+	pub fn ensure_vmic() -> anyhow::Result<()> {
+		let short = pactl(&["list", "short", "sources"])?;
+		if short.lines().any(|l| l.split_whitespace().nth(1) == Some(VMIC)) {
+			return Ok(());
+		}
+		// a feed left over without its mic: start clean
+		if let Ok(mods) = pactl(&["list", "short", "modules"]) {
+			for l in mods.lines().filter(|l| l.contains(VMIC_FEED) || l.contains(&format!("source_name={VMIC} "))) {
+				if let Some(id) = l.split_whitespace().next() {
+					let _ = pactl(&["unload-module", id]);
+				}
+			}
+		}
+		pactl(&[
+			"load-module",
+			"module-null-sink",
+			&format!("sink_name={VMIC_FEED}"),
+			"channel_map=front-left,front-right",
+			&format!("sink_properties=\"device.description='{VMIC_LABEL} input (Orvo Studio)'\""),
+		])?;
+		pactl(&[
+			"load-module",
+			"module-remap-source",
+			&format!("master={VMIC_FEED}.monitor"),
+			&format!("source_name={VMIC}"),
+			"channel_map=front-left,front-right",
+			&format!("source_properties=\"device.description='{VMIC_LABEL}'\""),
+		])?;
+		log::info!("soundboard: made the PipeWire virtual mic");
+		Ok(())
+	}
+
+	fn open_pcm(node: Option<&str>, dir: Direction, channels: u32) -> anyhow::Result<(PCM, u32)> {
+		let dev = match node {
+			Some(n) => format!("pipewire:NODE={n}"),
+			None => "pipewire".to_string(),
+		};
+		let pcm = PCM::new(&dev, dir, false).map_err(|e| anyhow::anyhow!("can't open {dev}: {e}"))?;
+		let rate = {
+			let hw = HwParams::any(&pcm)?;
+			hw.set_access(Access::RWInterleaved)?;
+			hw.set_format(Format::FloatLE)?;
+			hw.set_channels(channels)?;
+			let rate = hw.set_rate_near(RATE, ValueOr::Nearest)?;
+			hw.set_period_size_near(PERIOD as alsa::pcm::Frames, ValueOr::Nearest)?;
+			hw.set_buffer_size_near((PERIOD * 4) as alsa::pcm::Frames)?;
+			pcm.hw_params(&hw)?;
+			rate
+		};
+		Ok((pcm, rate))
+	}
+
+	/// A stream running on its own thread; dropping it stops it.
+	pub struct Stream {
+		stop: Arc<AtomicBool>,
+		thread: Option<JoinHandle<()>>,
+	}
+
+	impl Drop for Stream {
+		fn drop(&mut self) {
+			self.stop.store(true, Ordering::Relaxed);
+			if let Some(t) = self.thread.take() {
+				let _ = t.join();
+			}
+		}
+	}
+
+	/// Starts a thread that opens the stream and runs `body` with it; returns once it is open.
+	fn spawn(name: &str, node: Option<String>, dir: Direction, channels: u32, body: impl FnOnce(PCM, u32, Arc<AtomicBool>) + Send + 'static) -> anyhow::Result<Stream> {
+		let stop = Arc::new(AtomicBool::new(false));
+		let (tx, rx) = channel::<anyhow::Result<()>>();
+		let s2 = stop.clone();
+		let thread = std::thread::Builder::new().name(name.into()).spawn(move || match open_pcm(node.as_deref(), dir, channels) {
+			Ok((pcm, rate)) => {
+				let _ = tx.send(Ok(()));
+				body(pcm, rate, s2);
+			}
+			Err(e) => {
+				let _ = tx.send(Err(e));
+			}
+		})?;
+		match rx.recv() {
+			Ok(Ok(())) => Ok(Stream { stop, thread: Some(thread) }),
+			Ok(Err(e)) => {
+				let _ = thread.join();
+				Err(e)
+			}
+			Err(_) => anyhow::bail!("the audio thread stopped"),
+		}
+	}
+
+	/// Plays what `make_mixer` mixes (stereo, at the rate PipeWire settles on) into a node.
+	pub fn playback(node: Option<String>, make_mixer: impl FnOnce(u32) -> Mixer + Send + 'static) -> anyhow::Result<Stream> {
+		spawn("orvo-pw-out", node, Direction::Playback, 2, move |pcm, rate, stop| {
+			let mut mixer = make_mixer(rate);
+			let Ok(io) = pcm.io_f32() else { return };
+			let mut buf = vec![0f32; PERIOD * 2];
+			while !stop.load(Ordering::Relaxed) {
+				mixer.fill(&mut buf[..]);
+				let mut done = 0;
+				while done < PERIOD && !stop.load(Ordering::Relaxed) {
+					match io.writei(&buf[done * 2..]) {
+						Ok(n) => done += n,
+						Err(e) => {
+							if pcm.try_recover(e, true).is_err() {
+								log::warn!("soundboard: output stream lost: {e}");
+								return;
+							}
+						}
+					}
+				}
+			}
+			let _ = pcm.drop();
+		})
+	}
+
+	/// Records a mic (mono) into the voice chain.
+	fn capture(node: Option<String>, make_chain: impl FnOnce(u32) -> VoiceChain + Send + 'static) -> anyhow::Result<Stream> {
+		spawn("orvo-pw-mic", node, Direction::Capture, 1, move |pcm, rate, stop| {
+			let mut chain = make_chain(rate);
+			let Ok(io) = pcm.io_f32() else { return };
+			let _ = pcm.start();
+			let mut buf = vec![0f32; PERIOD];
+			while !stop.load(Ordering::Relaxed) {
+				match io.readi(&mut buf) {
+					Ok(n) => buf[..n].iter().for_each(|s| chain.push(*s)),
+					Err(e) => {
+						if pcm.try_recover(e, true).is_err() {
+							log::warn!("soundboard: mic stream lost: {e}");
+							return;
+						}
+						let _ = pcm.start();
+					}
+				}
+			}
+			let _ = pcm.drop();
+		})
+	}
+
+	pub(super) fn open_all(
+		routing: &Routing,
+		levels: &Arc<Levels>,
+		voices: &Arc<Mutex<Vec<Sender<VoiceCmd>>>>,
+		playing: &Arc<Mutex<HashMap<String, usize>>>,
+		fx: &Arc<Mutex<MicFx>>,
+		st: &mut EngineStatus,
+	) -> anyhow::Result<Vec<Held>> {
+		let mut streams: Vec<Held> = Vec::new();
+		let vmic = ensure_vmic();
+		st.cable = vmic.is_ok();
+		match &vmic {
+			Ok(()) => st.cable_name = Some(VMIC_LABEL.into()),
+			Err(e) => st.error = Some(format!("Couldn't make the virtual mic: {e}")),
+		}
+
+		let mut monitor_mic = None;
+		if vmic.is_ok() {
+			// your real mic (the chosen one while it is there, else the default)
+			let mic_node = routing.mic.as_deref().and_then(|m| node_for(m, sources()));
+			st.mic_name = Some(routing.mic.clone().filter(|_| mic_node.is_some()).unwrap_or_else(|| "Default mic".into()));
+			let (prod, cons) = HeapRb::<f32>::new(MIC_RATE as usize / 2).split();
+			let (listen_prod, listen_cons) = HeapRb::<f32>::new(MIC_RATE as usize / 2).split();
+			let (fx2, lv2) = (fx.clone(), levels.clone());
+			let mic_ring = match capture(mic_node, move |rate| VoiceChain::new(rate, fx2, lv2, prod, listen_prod)) {
+				Ok(s) => {
+					streams.push(Box::new(s));
+					monitor_mic = Some((listen_cons, MIC_RATE));
+					Some((cons, MIC_RATE))
+				}
+				Err(e) => {
+					log::warn!("soundboard: mic failed: {e:#}");
+					st.error = Some(format!("Couldn't open your mic: {e}"));
+					None
+				}
+			};
+			let (pc_prod, pc_cons) = HeapRb::<f32>::new(PC_RATE as usize).split();
+			*levels.pc_in.lock().unwrap() = Some(pc_prod);
+			let (tx, rx) = channel();
+			let (lv, pl) = (levels.clone(), playing.clone());
+			let s = playback(Some(VMIC_FEED.into()), move |rate| {
+				let mut m = Mixer::new(rate, 2, rx, mic_ring, lv, true, pl);
+				m.pc = Some(StereoReader::new(pc_cons, PC_RATE, rate));
+				m
+			})?;
+			streams.push(Box::new(s));
+			voices.lock().unwrap().push(tx);
+		}
+
+		// your headphones: sounds only
+		let mon_node = routing.monitor.as_deref().and_then(|m| node_for(m, sinks()));
+		st.monitor_name = Some(routing.monitor.clone().filter(|_| mon_node.is_some()).unwrap_or_else(|| "Default output".into()));
+		let (tx, rx) = channel();
+		let (lv, pl) = (levels.clone(), playing.clone());
+		match playback(mon_node, move |rate| Mixer::new(rate, 2, rx, monitor_mic, lv, false, pl)) {
+			Ok(s) => {
+				streams.push(Box::new(s));
+				voices.lock().unwrap().push(tx);
+			}
+			Err(e) => log::warn!("soundboard: headphones failed: {e:#}"),
+		}
+		Ok(streams)
+	}
+}
+
+/// The mic other apps pick on Linux.
+#[cfg(target_os = "linux")]
+pub fn linux_mic_label() -> &'static str {
+	linux::VMIC_LABEL
+}
+#[cfg(not(target_os = "linux"))]
+pub fn linux_mic_label() -> &'static str {
+	"Orvo Virtual Mic"
+}
+
+#[cfg(target_os = "linux")]
+fn open_all(
+	routing: &Routing,
+	levels: &Arc<Levels>,
+	voices: &Arc<Mutex<Vec<Sender<VoiceCmd>>>>,
+	playing: &Arc<Mutex<HashMap<String, usize>>>,
+	fx: &Arc<Mutex<MicFx>>,
+	st: &mut EngineStatus,
+) -> anyhow::Result<Vec<Held>> {
+	linux::open_all(routing, levels, voices, playing, fx, st)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+	use super::*;
+
+	/// Plays a tone through the mixer into the virtual mic and checks it comes out of "Orvo Virtual Mic".
+	/// Needs a running PipeWire (with pipewire-pulse and pipewire-alsa).
+	#[test]
+	#[ignore]
+	fn virtual_mic_carries_sound() {
+		linux::ensure_vmic().expect("virtual mic");
+		let levels = Arc::new(Levels::default());
+		for g in [&levels.master_gain, &levels.sound_gain, &levels.out_gain, &levels.mic_gain] {
+			store(g, 1.0);
+		}
+		let playing = Arc::new(Mutex::new(HashMap::new()));
+		let (tx, rx) = channel();
+		let (lv, pl) = (levels.clone(), playing.clone());
+		let _s = linux::playback(Some(linux::VMIC_FEED.into()), move |rate| Mixer::new(rate, 2, rx, None, lv, true, pl)).expect("playback");
+		let clip: Vec<f32> = (0..CLIP_RATE as usize * 3).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.25; [v, v] }).collect();
+		tx.send(VoiceCmd::Play { key: "t".into(), clip: Arc::new(clip), gain: 1.0, looped: false, span: Span { start: 0, end: CLIP_RATE as usize * 3, fade: 0 }, monitor_only: false }).unwrap();
+		std::thread::sleep(std::time::Duration::from_millis(300));
+		use std::io::Read;
+		let mut rec = std::process::Command::new("parecord")
+			.args(["-d", linux::VMIC, "--raw", "--format=s16le", "--channels=2", "--latency-msec=20"])
+			.stdout(std::process::Stdio::piped())
+			.spawn()
+			.expect("parecord");
+		let mut data = vec![0u8; 96_000];
+		let mut got = 0;
+		let mut out = rec.stdout.take().unwrap();
+		let t0 = std::time::Instant::now();
+		while got < data.len() && t0.elapsed() < std::time::Duration::from_secs(3) {
+			match out.read(&mut data[got..]) {
+				Ok(0) | Err(_) => break,
+				Ok(n) => got += n,
+			}
+		}
+		let _ = rec.kill();
+		data.truncate(got);
+		let peak = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
+		println!("recorded {} bytes, peak {peak}", data.len());
+		assert!(peak > 3000, "the virtual mic stayed silent (peak {peak})");
+		let (ins, outs) = linux::device_names();
+		println!("mics {ins:?} outputs {outs:?}");
+		assert!(!ins.iter().any(|n| n.starts_with("Orvo")) && !outs.iter().any(|n| n.starts_with("Orvo")));
 	}
 }

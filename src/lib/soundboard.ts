@@ -254,6 +254,8 @@ export type SoundboardState = {
 	playing: string[];
 	cable_installed: boolean;
 	cable_url: string;
+	mic_label: string;
+	os: string;
 	voice_presets: VoicePreset[];
 };
 

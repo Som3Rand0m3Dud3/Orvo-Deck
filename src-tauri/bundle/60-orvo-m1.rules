@@ -1,0 +1,4 @@
+# Orvo M1 / NineDeck pads: Raspberry Pi RP2040 / RP2350 boards on USB serial.
+# Lets the logged-in user open the pad (no "uucp" group needed) and its update drive.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", TAG+="uaccess"

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 /// Apps left out of "Everything" unless the user changes it: voice chat (it would echo).
-pub const DEFAULT_EXCLUDED: [&str; 9] = [
+pub const DEFAULT_EXCLUDED: &[&str] = &[
 	"discord.exe",
 	"discordptb.exe",
 	"discordcanary.exe",
@@ -24,6 +24,13 @@ pub const DEFAULT_EXCLUDED: [&str; 9] = [
 	"slack.exe",
 	"skype.exe",
 	"whatsapp.exe",
+	// Linux names (Windows names also match there, without ".exe")
+	"vesktop",
+	"webcord",
+	"teams-for-linux",
+	"skypeforlinux",
+	"signal-desktop",
+	"element-desktop",
 ];
 
 /// One app that has sound on this PC (for the picker).
@@ -50,7 +57,7 @@ pub struct Targets {
 pub struct Shared {
 	pub targets: Mutex<Targets>,
 	/// where the mixed audio goes (set by the engine while the virtual mic is open)
-	#[cfg_attr(not(windows), allow(dead_code))]
+	#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 	pub out: Arc<Mutex<Option<ringbuf::HeapProd<f32>>>>,
 	/// peak of what was captured, dBFS
 	pub meter: AtomicU32,
@@ -99,7 +106,7 @@ pub fn list_apps() -> Vec<AudioApp> {
 	imp::list_apps()
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn pretty_name(exe: &str) -> String {
 	let stem = exe.trim_end_matches(".exe").trim_end_matches(".EXE");
 	let known = [
@@ -128,14 +135,294 @@ pub fn pretty_name(exe: &str) -> String {
 	}
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
 	use super::*;
 	pub fn run(shared: Arc<Shared>) {
-		*shared.error.lock().unwrap() = Some("PC audio needs Windows".into());
+		*shared.error.lock().unwrap() = Some("PC audio needs Windows or Linux".into());
 	}
 	pub fn list_apps() -> Vec<AudioApp> {
 		Vec::new()
+	}
+}
+
+/// Linux (PipeWire): each chosen app's output is linked, as well as to your speakers, into a sink of
+/// Orvo's own ("Orvo PC audio"); PipeWire mixes the apps there. Orvo records that mix through a
+/// source made from it and sends it on to the virtual mic. Apps that start later are linked within
+/// half a second. Uses pw-dump / pw-link (PipeWire's own tools) and pactl.
+#[cfg(target_os = "linux")]
+mod imp {
+	use super::*;
+	use std::collections::{HashMap, HashSet};
+	use std::process::Command;
+	use std::time::{Duration, Instant};
+
+	use alsa::pcm::{Access, Format, HwParams, PCM};
+	use alsa::{Direction, ValueOr};
+	use ringbuf::traits::Producer;
+
+	const SINK: &str = "orvo_pc_audio";
+	const SRC: &str = "orvo_pc_audio_src";
+	const RATE: u32 = 48_000;
+	const PERIOD: usize = 480;
+
+	fn key(s: &str) -> String {
+		let base = s.rsplit('/').next().unwrap_or(s).trim().to_lowercase();
+		base.trim_end_matches(".exe").to_string()
+	}
+
+	fn run_cmd(cmd: &str, args: &[&str]) -> Option<String> {
+		let out = Command::new(cmd).args(args).env("LC_ALL", "C").output().ok()?;
+		out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+	}
+
+	struct App {
+		node: u32,
+		key: String,
+		name: String,
+		active: bool,
+	}
+
+	#[derive(Default)]
+	struct Graph {
+		apps: Vec<App>,
+		/// node -> its output ports (id, channel)
+		outs: HashMap<u32, Vec<(u32, String)>>,
+		/// our sink's input ports (id, channel)
+		sink_ins: Vec<(u32, String)>,
+		/// links into our sink: (link id, output node, output port, input port)
+		links: Vec<(u32, u32, u32, u32)>,
+	}
+
+	fn graph() -> Option<Graph> {
+		let dump: Vec<serde_json::Value> = serde_json::from_str(&run_cmd("pw-dump", &[])?).ok()?;
+		let me = std::process::id().to_string();
+		let mut g = Graph::default();
+		let mut sink_node = None;
+		let mut nodes: HashMap<u32, serde_json::Value> = HashMap::new();
+		for o in &dump {
+			let ty = o["type"].as_str().unwrap_or("");
+			let id = o["id"].as_u64().unwrap_or(0) as u32;
+			let props = &o["info"]["props"];
+			if ty.ends_with(":Node") {
+				if props["node.name"].as_str() == Some(SINK) {
+					sink_node = Some(id);
+				}
+				nodes.insert(id, o.clone());
+			}
+		}
+		for (id, o) in &nodes {
+			let p = &o["info"]["props"];
+			if p["media.class"].as_str() != Some("Stream/Output/Audio") {
+				continue;
+			}
+			let pid = p["application.process.id"].as_str().map(String::from).or_else(|| p["application.process.id"].as_u64().map(|x| x.to_string()));
+			let node_name = p["node.name"].as_str().unwrap_or("");
+			if pid.as_deref() == Some(me.as_str()) || node_name.starts_with("orvo") {
+				continue;
+			}
+			let raw = ["application.process.binary", "application.name", "node.name"].iter().find_map(|k| p[*k].as_str()).unwrap_or("");
+			if raw.is_empty() {
+				continue;
+			}
+			let k = key(raw);
+			if k.contains("orvo") {
+				continue;
+			}
+			let name = p["application.name"].as_str().map(String::from).unwrap_or_else(|| pretty_name(&k));
+			g.apps.push(App { node: *id, key: k, name, active: o["info"]["state"].as_str() == Some("running") });
+		}
+		for o in &dump {
+			let ty = o["type"].as_str().unwrap_or("");
+			let id = o["id"].as_u64().unwrap_or(0) as u32;
+			if ty.ends_with(":Port") {
+				let p = &o["info"]["props"];
+				let node = p["node.id"].as_u64().unwrap_or(0) as u32;
+				let ch = p["audio.channel"].as_str().unwrap_or("MONO").to_string();
+				let dir = o["info"]["direction"].as_str().or(p["port.direction"].as_str()).unwrap_or("");
+				if Some(node) == sink_node && dir.starts_with("in") {
+					g.sink_ins.push((id, ch));
+				} else if dir.starts_with("out") && !p["port.monitor"].as_bool().unwrap_or(false) && p["port.monitor"].as_str() != Some("true") {
+					g.outs.entry(node).or_default().push((id, ch));
+				}
+			} else if ty.ends_with(":Link") {
+				let i = &o["info"];
+				let in_node = i["input-node-id"].as_u64().unwrap_or(0) as u32;
+				if Some(in_node) == sink_node {
+					g.links.push((id, i["output-node-id"].as_u64().unwrap_or(0) as u32, i["output-port-id"].as_u64().unwrap_or(0) as u32, i["input-port-id"].as_u64().unwrap_or(0) as u32));
+				}
+			}
+		}
+		Some(g)
+	}
+
+	#[cfg(test)]
+	pub fn graph_links() -> usize {
+		graph().map(|g| g.links.len()).unwrap_or(0)
+	}
+
+	pub fn list_apps() -> Vec<AudioApp> {
+		let Some(g) = graph() else { return Vec::new() };
+		let mut seen: HashMap<String, AudioApp> = HashMap::new();
+		for a in g.apps {
+			let e = seen.entry(a.key.clone()).or_insert(AudioApp { exe: a.key.clone(), name: a.name.clone(), active: false });
+			e.active |= a.active;
+		}
+		let mut v: Vec<AudioApp> = seen.into_values().collect();
+		v.sort_by(|a, b| b.active.cmp(&a.active).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+		v
+	}
+
+	/// The sink the apps are linked into and the source Orvo records the mix from.
+	fn ensure_nodes() -> anyhow::Result<()> {
+		let short = run_cmd("pactl", &["list", "short", "sources"]).ok_or_else(|| anyhow::anyhow!("pactl isn't there: install pipewire-pulse"))?;
+		if short.lines().any(|l| l.split_whitespace().nth(1) == Some(SRC)) {
+			return Ok(());
+		}
+		let ok = |args: &[&str]| run_cmd("pactl", args).ok_or_else(|| anyhow::anyhow!("pactl {} failed", args.join(" ")));
+		ok(&["load-module", "module-null-sink", &format!("sink_name={SINK}"), "channel_map=front-left,front-right", "sink_properties=\"device.description='Orvo PC audio (Orvo Studio)'\""])?;
+		ok(&[
+			"load-module",
+			"module-remap-source",
+			&format!("master={SINK}.monitor"),
+			&format!("source_name={SRC}"),
+			"channel_map=front-left,front-right",
+			"source_properties=\"device.description='Orvo PC audio mix (Orvo Studio)'\"",
+		])?;
+		Ok(())
+	}
+
+	fn wanted(t: &Targets, k: &str) -> bool {
+		let in_list = |l: &Vec<String>| l.iter().any(|x| key(x) == k);
+		if t.everything { !in_list(&t.excluded) } else { in_list(&t.apps) }
+	}
+
+	/// Links the wanted apps into our sink and unlinks the rest. Returns the names captured.
+	fn sync_links(g: &Graph, t: &Targets) -> Vec<String> {
+		let mut names = Vec::new();
+		let mut keep: HashSet<(u32, u32)> = HashSet::new();
+		let target_in = |ch: &str| -> Vec<u32> {
+			let pick = |want: &str| g.sink_ins.iter().filter(|(_, c)| c == want).map(|(id, _)| *id).collect::<Vec<_>>();
+			match ch {
+				"FL" | "FR" => pick(ch),
+				"MONO" => g.sink_ins.iter().map(|(id, _)| *id).collect(),
+				_ => pick(if ch.ends_with('R') { "FR" } else { "FL" }),
+			}
+		};
+		for a in g.apps.iter().filter(|a| t.on && wanted(t, &a.key)) {
+			if !names.contains(&a.name) {
+				names.push(a.name.clone());
+			}
+			for (port, ch) in g.outs.get(&a.node).into_iter().flatten() {
+				for inp in target_in(ch) {
+					keep.insert((*port, inp));
+					if !g.links.iter().any(|l| l.2 == *port && l.3 == inp) {
+						let _ = run_cmd("pw-link", &[&port.to_string(), &inp.to_string()]);
+					}
+				}
+			}
+		}
+		for (link, _, out_port, in_port) in &g.links {
+			if !keep.contains(&(*out_port, *in_port)) {
+				let _ = run_cmd("pw-link", &["-d", &link.to_string()]);
+			}
+		}
+		names
+	}
+
+	/// Records the mix and hands it to the virtual mic; returns when told to stop or the stream breaks.
+	fn record(shared: &Arc<Shared>, stop: &AtomicBool) -> anyhow::Result<()> {
+		let pcm = PCM::new(&format!("pipewire:NODE={SRC}"), Direction::Capture, false)?;
+		{
+			let hw = HwParams::any(&pcm)?;
+			hw.set_access(Access::RWInterleaved)?;
+			hw.set_format(Format::FloatLE)?;
+			hw.set_channels(2)?;
+			hw.set_rate(RATE, ValueOr::Nearest)?;
+			hw.set_period_size_near(PERIOD as alsa::pcm::Frames, ValueOr::Nearest)?;
+			hw.set_buffer_size_near((PERIOD * 4) as alsa::pcm::Frames)?;
+			pcm.hw_params(&hw)?;
+		}
+		let io = pcm.io_f32()?;
+		pcm.start()?;
+		let mut buf = vec![0f32; PERIOD * 2];
+		while !stop.load(Ordering::Relaxed) && !shared.stop.load(Ordering::Relaxed) && shared.targets.lock().unwrap().on {
+			match io.readi(&mut buf) {
+				Ok(n) => {
+					let data = &buf[..n * 2];
+					let peak = data.iter().fold(0f32, |a, s| a.max(s.abs()));
+					let db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
+					shared.meter.store(db.max(-120.0).to_bits(), Ordering::Relaxed);
+					if let Some(prod) = shared.out.lock().unwrap().as_mut() {
+						prod.push_slice(data);
+					}
+				}
+				Err(e) => {
+					pcm.try_recover(e, true)?;
+					let _ = pcm.start();
+				}
+			}
+		}
+		Ok(())
+	}
+
+	pub fn run(shared: Arc<Shared>) {
+		let stop_rec = Arc::new(AtomicBool::new(false));
+		let mut recorder: Option<std::thread::JoinHandle<()>> = None;
+		let mut last_err = Instant::now() - Duration::from_secs(60);
+		while !shared.stop.load(Ordering::Relaxed) {
+			let t = shared.targets.lock().unwrap().clone();
+			if !t.on {
+				if let Some(g) = graph() {
+					sync_links(&g, &t); // unlink everything
+				}
+				if let Some(h) = recorder.take() {
+					stop_rec.store(true, Ordering::Relaxed);
+					let _ = h.join();
+				}
+				shared.capturing.lock().unwrap().clear();
+				shared.meter.store((-120f32).to_bits(), Ordering::Relaxed);
+				std::thread::sleep(Duration::from_millis(500));
+				continue;
+			}
+			if let Err(e) = ensure_nodes() {
+				if last_err.elapsed() > Duration::from_secs(30) {
+					log::warn!("pc audio: {e:#}");
+					last_err = Instant::now();
+				}
+				*shared.error.lock().unwrap() = Some(format!("{e}"));
+				std::thread::sleep(Duration::from_secs(2));
+				continue;
+			}
+			if recorder.as_ref().map(|h| h.is_finished()).unwrap_or(true) {
+				stop_rec.store(false, Ordering::Relaxed);
+				let (s, st) = (shared.clone(), stop_rec.clone());
+				recorder = std::thread::Builder::new()
+					.name("orvo-pc-record".into())
+					.spawn(move || {
+						if let Err(e) = record(&s, &st) {
+							log::warn!("pc audio: recording stopped: {e:#}");
+							*s.error.lock().unwrap() = Some(format!("Couldn't record PC audio: {e}"));
+						}
+					})
+					.ok();
+			}
+			match graph() {
+				Some(g) => {
+					*shared.capturing.lock().unwrap() = sync_links(&g, &t);
+					*shared.error.lock().unwrap() = None;
+				}
+				None => *shared.error.lock().unwrap() = Some("pw-dump isn't there: install pipewire".into()),
+			}
+			std::thread::sleep(Duration::from_millis(500));
+		}
+		if let Some(g) = graph() {
+			sync_links(&g, &Targets::default());
+		}
+		stop_rec.store(true, Ordering::Relaxed);
+		if let Some(h) = recorder.take() {
+			let _ = h.join();
+		}
 	}
 }
 
@@ -503,5 +790,38 @@ mod imp {
 			}
 			std::thread::sleep(Duration::from_millis(5));
 		}
+	}
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+	use super::*;
+	use ringbuf::HeapRb;
+	use ringbuf::traits::{Consumer, Split};
+
+	/// Plays a tone with pw-play (the "app") and checks it arrives in the PC-audio queue.
+	/// Needs a running PipeWire (with pipewire-pulse and pipewire-alsa) and pw-play.
+	#[test]
+	#[ignore]
+	fn app_sound_reaches_the_queue() {
+		let (prod, mut cons) = HeapRb::<f32>::new(48_000 * 4).split();
+		let out = Arc::new(Mutex::new(Some(prod)));
+		let pc = PcAudio::new(out.clone());
+		let mut app = std::process::Command::new("pw-play").arg("/tmp/sine.wav").spawn().expect("pw-play");
+		std::thread::sleep(std::time::Duration::from_millis(500));
+		println!("apps {:?}", list_apps());
+		pc.set_targets(Targets { on: true, everything: true, apps: vec![], excluded: DEFAULT_EXCLUDED.iter().map(|s| s.to_string()).collect() });
+		std::thread::sleep(std::time::Duration::from_millis(2000));
+		let mut buf = vec![0f32; 48_000 * 4];
+		let n = cons.pop_slice(&mut buf);
+		let peak = buf[..n].iter().fold(0f32, |a, s| a.max(s.abs()));
+		println!("capturing {:?}, {n} samples, peak {peak}, meter {} dB, error {:?}", pc.shared.capturing.lock().unwrap(), pc.meter_db(), pc.shared.error.lock().unwrap());
+		pc.set_targets(Targets::default());
+		std::thread::sleep(std::time::Duration::from_millis(1200));
+		let left = imp::graph_links();
+		let _ = app.kill();
+		// the app's level is whatever its volume is (PipeWire remembers it per app), so just "clearly not silence"
+		assert!(peak > 0.001, "no app sound arrived (peak {peak})");
+		assert_eq!(left, 0, "links into the PC-audio sink were left after turning it off");
 	}
 }

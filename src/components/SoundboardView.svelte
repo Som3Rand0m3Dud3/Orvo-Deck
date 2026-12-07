@@ -265,19 +265,30 @@
 				</div>
 				<div class="grow min-w-[16rem]">
 					<h2 class="font-semibold text-neutral-100">Set up the virtual mic (one time)</h2>
+					{#if state.os == "linux"}
+					<p class="mt-1 text-sm text-neutral-400 max-w-2xl">
+						Orvo makes its own virtual mic in PipeWire, so Discord, OBS and games can pick it. It needs PipeWire's
+						<strong class="text-neutral-200">pipewire-pulse</strong> and <strong class="text-neutral-200">pipewire-alsa</strong>:
+						install them (<em>sudo pacman -S --needed pipewire-pulse pipewire-alsa</em>), log out and back in, then press Check again.
+						Until then, sounds still play in your headphones.
+					</p>
+					{:else}
 					<p class="mt-1 text-sm text-neutral-400 max-w-2xl">
 						Orvo sends your voice and your sounds into a virtual mic that Discord, OBS and games can pick. It uses the free <strong class="text-neutral-200"
 							>VB-Audio Virtual Cable</strong
 						>: download it, run
 						<em>VBCABLE_Setup_x64</em> as administrator, press <em>Install Driver</em>, then restart your PC. Until then, sounds still play in your headphones.
 					</p>
+					{/if}
 				</div>
 				<div class="flex gap-2 shrink-0">
+					{#if state.os != "linux"}
 					<button
 						class="px-4 h-10 rounded-lg text-sm font-semibold text-white"
 						style="background: var(--orvo-accent)"
 						on:click={() => invoke("open_url", { url: state?.cable_url })}>Download VB-Cable</button
 					>
+					{/if}
 					<button
 						class="flex items-center gap-1.5 px-4 h-10 rounded-lg text-sm text-neutral-200 bg-neutral-800 border border-neutral-600 hover:bg-neutral-700"
 						on:click={() => invoke("sb_refresh").then(() => setTimeout(refreshSoundboard, 500))}
@@ -306,7 +317,7 @@
 						</label>
 					</div>
 					{#if ready}
-						<p class="text-sm text-neutral-300">In Discord, OBS or a game, choose the mic <strong class="text-neutral-100">"CABLE Output"</strong>.</p>
+						<p class="text-sm text-neutral-300">In Discord, OBS or a game, choose the mic <strong class="text-neutral-100">"{state.mic_label}"</strong>.</p>
 					{:else}
 						<p class="text-sm text-neutral-400">Not set up yet: see above.</p>
 					{/if}

@@ -1,0 +1,9 @@
+post_install() {
+	udevadm control --reload-rules
+	udevadm trigger --subsystem-match=tty --subsystem-match=usb --action=change
+	echo ">> Unplug the pad and plug it back in once, so Orvo Studio may open it."
+}
+
+post_upgrade() {
+	udevadm control --reload-rules
+}
