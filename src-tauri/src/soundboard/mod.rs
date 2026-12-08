@@ -838,6 +838,35 @@ pub async fn sb_play(id: String) -> Result<(), Error> {
 	Ok(())
 }
 
+/// Plays decoded audio (48 kHz stereo) in your headphones only, under `key`.
+/// Returns how long it plays, in milliseconds.
+pub(crate) fn preview_clip(key: &str, data: Vec<f32>) -> anyhow::Result<u64> {
+	let mut st = STATE.lock().unwrap();
+	load(&mut st);
+	if st.engine.is_none() || !st.config.enabled {
+		st.config.enabled = true;
+		restart(&mut st);
+	}
+	let engine = st.engine.as_ref().ok_or_else(|| anyhow::anyhow!("the soundboard's audio isn't running"))?;
+	let end = data.len() / 2;
+	engine.send(VoiceCmd::Stop(key.to_owned()));
+	engine.send(VoiceCmd::Play {
+		key: key.to_owned(),
+		clip: std::sync::Arc::new(data),
+		gain: 1.0,
+		looped: false,
+		span: Span { start: 0, end, fade: 0 },
+		monitor_only: true,
+	});
+	Ok(end as u64 * 1000 / engine::CLIP_RATE as u64)
+}
+
+pub(crate) fn stop_key(key: &str) {
+	if let Some(engine) = STATE.lock().unwrap().engine.as_ref() {
+		engine.send(VoiceCmd::Stop(key.to_owned()));
+	}
+}
+
 /// Plays a sound (trimmed) in your headphones only, for the edit window. The key is
 /// "preview:<id>" so it never counts as the tile playing.
 #[command]

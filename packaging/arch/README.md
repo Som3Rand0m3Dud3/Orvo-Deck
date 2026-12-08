@@ -6,7 +6,7 @@ Orvo Studio installs it through pacman (your desktop asks for your password once
 First install by hand, from a release's `.pkg.tar.zst`:
 
 ```
-sudo pacman -U orvo-studio-0.9.6-1-x86_64.pkg.tar.zst
+sudo pacman -U orvo-studio-0.9.7-1-x86_64.pkg.tar.zst
 ```
 
 Or from a `.deb` with this folder's PKGBUILD (put the `.deb` next to it, set `pkgver`):

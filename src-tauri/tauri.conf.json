@@ -14,6 +14,7 @@
 		},
 		"linux": {
 			"deb": {
+				"depends": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"],
 				"desktopTemplate": "bundle/orvo-studio.desktop",
 				"files": {
 					"/etc/udev/rules.d/40-streamdeck.rules": "bundle/40-streamdeck.rules",
@@ -22,6 +23,7 @@
 				}
 			},
 			"rpm": {
+				"depends": ["gstreamer1-plugins-base", "gstreamer1-plugins-good"],
 				"desktopTemplate": "bundle/orvo-studio.desktop",
 				"files": {
 					"/etc/udev/rules.d/40-streamdeck.rules": "bundle/40-streamdeck.rules",

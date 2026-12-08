@@ -2,13 +2,13 @@
 # CI fills in pkgver and the .deb; by hand: put orvo-studio_<version>_amd64.deb next to this file,
 # set pkgver, then run: makepkg -si
 pkgname=orvo-studio
-pkgver=0.9.6
+pkgver=0.9.7
 pkgrel=1
 pkgdesc="Control app for Orvo macro pads and stream controllers (based on OpenDeck)"
 arch=('x86_64')
 url="https://github.com/Som3Rand0m3Dud3/Orvo-Deck"
 license=('GPL-3.0-or-later')
-depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'fontconfig' 'systemd-libs' 'dbus' 'libayatana-appindicator' 'alsa-lib' 'hidapi' 'pipewire' 'pipewire-pulse' 'pipewire-alsa' 'udisks2' 'polkit')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'fontconfig' 'systemd-libs' 'dbus' 'libayatana-appindicator' 'alsa-lib' 'hidapi' 'pipewire' 'pipewire-pulse' 'pipewire-alsa' 'udisks2' 'polkit' 'gst-plugins-base' 'gst-plugins-good')
 optdepends=('wine: plugins that only exist for Windows'
             'nodejs: plugins written for Node.js')
 install=orvo-studio.install

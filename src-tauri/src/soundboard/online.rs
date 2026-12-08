@@ -124,26 +124,56 @@ fn urlencode(s: &str) -> String {
 		.collect()
 }
 
-/// Downloads a Myinstants sound into the soundboard.
-#[command]
-pub async fn sb_online_add(mp3: String, title: String) -> Result<super::Sound, Error> {
+/// Downloads a Myinstants sound file (size-capped).
+async fn download(mp3: &str) -> anyhow::Result<Vec<u8>> {
 	if !mp3.starts_with("https://www.myinstants.com/") && !mp3.starts_with("https://myinstants.com/") {
-		return Err(anyhow::anyhow!("not a Myinstants sound").into());
+		anyhow::bail!("not a Myinstants sound");
 	}
-	let resp = client()
-		.map_err(anyhow::Error::from)?
-		.get(&mp3)
+	let resp = client()?
+		.get(mp3)
 		.send()
 		.await
 		.and_then(|r| r.error_for_status())
 		.map_err(|e| anyhow::anyhow!("Download failed ({e})"))?;
 	if resp.content_length().unwrap_or(0) as usize > MAX_BYTES {
-		return Err(anyhow::anyhow!("that sound is too big").into());
+		anyhow::bail!("that sound is too big");
 	}
-	let bytes = resp.bytes().await.map_err(anyhow::Error::from)?;
+	let bytes = resp.bytes().await?;
 	if bytes.len() > MAX_BYTES {
-		return Err(anyhow::anyhow!("that sound is too big").into());
+		anyhow::bail!("that sound is too big");
 	}
+	Ok(bytes.to_vec())
+}
+
+const PREVIEW_KEY: &str = "preview:online";
+
+/// Plays a Myinstants sound in your headphones through the soundboard's own audio (never the mic,
+/// never the web view). Returns how long it plays, in milliseconds.
+#[command]
+pub async fn sb_online_preview(mp3: String) -> Result<u64, Error> {
+	let bytes = download(&mp3).await?;
+	let ms = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+		let ext = if mp3.to_lowercase().ends_with(".wav") { "wav" } else if mp3.to_lowercase().ends_with(".ogg") { "ogg" } else { "mp3" };
+		let tmp = std::env::temp_dir().join(format!("orvo-online-preview-{}.{ext}", std::process::id()));
+		std::fs::write(&tmp, &bytes)?;
+		let data = super::decode::decode(&tmp);
+		let _ = std::fs::remove_file(&tmp);
+		super::preview_clip(PREVIEW_KEY, data?)
+	})
+	.await
+	.map_err(anyhow::Error::from)??;
+	Ok(ms)
+}
+
+#[command]
+pub fn sb_online_preview_stop() {
+	super::stop_key(PREVIEW_KEY);
+}
+
+/// Downloads a Myinstants sound into the soundboard.
+#[command]
+pub async fn sb_online_add(mp3: String, title: String) -> Result<super::Sound, Error> {
+	let bytes = download(&mp3).await?;
 	let name: String = title.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
 	let name = format!("{}.mp3", if name.trim().is_empty() { "Sound" } else { name.trim() });
 	let sound = tokio::task::spawn_blocking(move || super::add_one(&name, &bytes)).await.map_err(anyhow::Error::from)??;

@@ -43,25 +43,33 @@
 	}
 	onMount(() => search());
 
-	// preview: plays in the app (your default speakers), not into the mic
-	let audio: HTMLAudioElement | null = null;
+	// preview: plays through the soundboard's own audio, in your headphones only (never the mic).
+	// Not through the web view: on Linux that needs GStreamer and takes the window down without it.
 	let playingUrl: string | null = null;
-	function preview(s: OnlineSound) {
+	let endTimer: ReturnType<typeof setTimeout> | null = null;
+	let previewRun = 0;
+	async function preview(s: OnlineSound) {
 		if (playingUrl == s.mp3) return stop();
 		stop();
-		audio = new Audio(s.mp3);
-		audio.volume = 0.8;
-		audio.onended = stop;
-		audio.onerror = () => {
-			error = `Couldn't play "${s.title}".`;
-			stop();
-		};
-		audio.play().catch(() => {});
 		playingUrl = s.mp3;
+		const run = ++previewRun;
+		try {
+			const ms = await invoke<number>("sb_online_preview", { mp3: s.mp3 });
+			if (run != previewRun) return;
+			endTimer = setTimeout(() => {
+				if (run == previewRun) playingUrl = null;
+			}, ms + 150);
+		} catch (e) {
+			if (run != previewRun) return;
+			error = `Couldn't play "${s.title}": ${e}`;
+			playingUrl = null;
+		}
 	}
 	function stop() {
-		audio?.pause();
-		audio = null;
+		previewRun++;
+		if (endTimer) clearTimeout(endTimer);
+		endTimer = null;
+		if (playingUrl) invoke("sb_online_preview_stop").catch(() => {});
 		playingUrl = null;
 	}
 	onDestroy(stop);

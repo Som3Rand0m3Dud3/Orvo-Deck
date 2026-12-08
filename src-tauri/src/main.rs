@@ -206,6 +206,8 @@ async fn main() {
 			soundboard::ai::sb_ai_state,
 			soundboard::online::sb_online_search,
 			soundboard::online::sb_online_add,
+			soundboard::online::sb_online_preview,
+			soundboard::online::sb_online_preview_stop,
 			frontend::orvo_kv_get,
 			frontend::orvo_kv_set,
 			soundboard::sb_meter,
