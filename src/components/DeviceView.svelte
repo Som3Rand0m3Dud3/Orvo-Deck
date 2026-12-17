@@ -103,7 +103,11 @@
 
 	// Orvo: NineDeck shows its slider as a tall bar beside the keys, moving live with the real one.
 	$: isNineDeck = device.id.startsWith("nd-");
-	let sliderValue: number | null = null;
+	// The M1 has 12 keys (4 rows), 2 sliders and 2 dials; the 9-key jig has one slider.
+	$: isM1 = isNineDeck && device.rows == 4;
+	$: sliderCount = isNineDeck ? Math.min(device.encoders, isM1 ? 2 : 1) : 0;
+	$: dialCount = isM1 ? Math.max(0, Math.min(2, device.encoders - sliderCount)) : 0;
+	let sliderValues: (number | null)[] = [null, null];
 
 	// Slider lock: locked (default) = one slider action on top of every page; each page's own
 	// slider action is kept underneath and comes back when unlocked.
@@ -127,10 +131,7 @@
 		await invoke("orvo_slider_lock", { device: device.id, profile: profile.id, locked: sliderLocked });
 		await reloadProfile();
 	}
-	const sliderSig = (p: Profile) => {
-		const s = p.sliders?.[0];
-		return s ? `${s.action.uuid}` : "";
-	};
+	const sliderSig = (p: Profile) => (p.sliders ?? []).map((s) => (s ? `${s.action.uuid}` : "")).join(",");
 	let lastSliderSync = "";
 	$: if (isNineDeck && profile && device.encoders > 0) {
 		const pageId = profile.id;
@@ -142,8 +143,8 @@
 			else invoke("orvo_slider_refresh", { device: device.id }).then(reloadProfile).catch(() => {});
 		}
 	}
-	const unlistenSlider = listen("pad_slider", ({ payload }: { payload: { device: string; value: number } }) => {
-		if (payload.device == device.id) sliderValue = payload.value;
+	const unlistenSlider = listen("pad_slider", ({ payload }: { payload: { device: string; value: number; index?: number } }) => {
+		if (payload.device == device.id) sliderValues[payload.index ?? 0] = payload.value;
 	});
 	onDestroy(() => unlistenSlider.then((f) => f()));
 
@@ -308,62 +309,78 @@
 		</div>
 
 		{#if isNineDeck}
-			<!-- Same layout as the pad's screen: page keys at the top, the slider's level bar under ◀,
-			     the space under ▶ kept for a second slider. -->
-			<div class="flex flex-row gap-3" aria-label="Page keys and slider">
-				<div class="flex flex-col gap-3 w-[148px]">
-					<button
-						class="flex items-center justify-center h-[128px] rounded-2xl bg-neutral-800 border border-neutral-600 text-3xl text-neutral-200 hover:border-blue-500 transition-colors"
-						aria-label="Previous page"
-						title="Previous page"
-						on:click|stopPropagation={() => flip(-1)}>◀</button
-					>
-					{#each { length: Math.min(device.encoders, 1) } as _, i}
-						<div
-							class="relative flex flex-col items-center justify-center rounded-2xl border border-neutral-600 bg-neutral-800 overflow-hidden"
-							style="height: 256px"
-							role="gridcell"
-							aria-label="Slider {i + 1}{sliderValue != null ? `, ${Math.round(sliderValue / 10)}%` : ''}"
+			<!-- Same layout as the pad's screen: page keys at the top, a level bar per slider under
+			     them, and on the M1 a dial under each bar. -->
+			<div class="flex flex-row gap-3" aria-label="Page keys, sliders and dials">
+				{#each [0, 1] as i}
+					<div class="flex flex-col gap-3 w-[148px]">
+						<button
+							class="flex items-center justify-center h-[128px] rounded-2xl bg-neutral-800 border border-neutral-600 text-3xl text-neutral-200 hover:border-blue-500 transition-colors"
+							aria-label={i == 0 ? "Previous page" : "Next page"}
+							title={i == 0 ? "Previous page" : "Next page"}
+							on:click|stopPropagation={() => flip(i == 0 ? -1 : 1)}>{i == 0 ? "◀" : "▶"}</button
 						>
-							<div class="absolute left-0 right-0 bottom-0 transition-[height] duration-75" style={`height: ${(sliderValue ?? 0) / 10}%; background: var(--orvo-accent); opacity: 0.28`}></div>
-							<span class="absolute top-2 left-0 right-0 text-center text-lg font-bold text-neutral-100 tabular-nums">{sliderValue != null ? Math.round(sliderValue / 10) : "–"}</span>
-							<button
-								class="absolute top-1.5 right-1.5 z-10 p-1 rounded-md hover:bg-neutral-700 {sliderLocked ? 'text-neutral-200' : 'text-neutral-500'}"
-								title={sliderLocked ? "Locked: this slider action is on top of every page. Click to unlock (each page uses its own)." : "Unlocked: each page has its own slider action. Click to lock one on top of all pages."}
-								aria-label={sliderLocked ? "Slider locked to all pages" : "Slider set per page"}
-								aria-pressed={sliderLocked}
-								on:click|stopPropagation={toggleSliderLock}
+						{#if i < sliderCount}
+							<div
+								class="relative flex flex-col items-center justify-center rounded-2xl border border-neutral-600 bg-neutral-800 overflow-hidden"
+								style="height: 256px"
+								role="gridcell"
+								aria-label="Slider {i + 1}{sliderValues[i] != null ? `, ${Math.round((sliderValues[i] ?? 0) / 10)}%` : ''}"
 							>
-								<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-									<rect x="4" y="11" width="16" height="10" rx="2" />
-									{#if sliderLocked}<path d="M8 11V7a4 4 0 0 1 8 0v4" />{:else}<path d="M8 11V7a4 4 0 0 1 7.5-2" />{/if}
-								</svg>
-							</button>
-							<div class="mt-6">
+								<div class="absolute left-0 right-0 bottom-0 transition-[height] duration-75" style={`height: ${(sliderValues[i] ?? 0) / 10}%; background: var(--orvo-accent); opacity: 0.28`}></div>
+								<span class="absolute top-2 left-0 right-0 text-center text-lg font-bold text-neutral-100 tabular-nums">{sliderValues[i] != null ? Math.round((sliderValues[i] ?? 0) / 10) : "–"}</span>
+								<button
+									class="absolute top-1.5 right-1.5 z-10 p-1 rounded-md hover:bg-neutral-700 {sliderLocked ? 'text-neutral-200' : 'text-neutral-500'}"
+									title={sliderLocked ? "Locked: this slider action is on top of every page. Click to unlock (each page uses its own)." : "Unlocked: each page has its own slider action. Click to lock one on top of all pages."}
+									aria-label={sliderLocked ? "Slider locked to all pages" : "Slider set per page"}
+									aria-pressed={sliderLocked}
+									on:click|stopPropagation={toggleSliderLock}
+								>
+									<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+										<rect x="4" y="11" width="16" height="10" rx="2" />
+										{#if sliderLocked}<path d="M8 11V7a4 4 0 0 1 8 0v4" />{:else}<path d="M8 11V7a4 4 0 0 1 7.5-2" />{/if}
+									</svg>
+								</button>
+								<div class="mt-6">
+									<Key
+										context={{ device: device.id, profile: profile.id, controller: "Encoder", position: i }}
+										bind:inslot={profile.sliders[i]}
+										on:dragover={handleDragOver}
+										on:drop={(event) => handleDrop(event, "Encoder", i)}
+										on:dragstart={(event) => handleDragStart(event, "Encoder", i)}
+										{handlePaste}
+										square={true}
+										label="Slider {i + 1}"
+										tabindex={-1}
+									/>
+								</div>
+							</div>
+						{:else}
+							<div class="rounded-2xl border border-dashed border-neutral-700" style="height: 256px" title="This pad has one slider"></div>
+						{/if}
+						{#if i < dialCount}
+							<div
+								class="relative flex flex-col items-center justify-center rounded-2xl border border-neutral-600 bg-neutral-800"
+								style="height: 120px"
+								role="gridcell"
+								aria-label="Dial {i + 1}"
+								title="Dial {i + 1}: drop a dial action here (turn left, turn right and push)"
+							>
 								<Key
-									context={{ device: device.id, profile: profile.id, controller: "Encoder", position: i }}
-									bind:inslot={profile.sliders[i]}
+									context={{ device: device.id, profile: profile.id, controller: "Encoder", position: sliderCount + i }}
+									bind:inslot={profile.sliders[sliderCount + i]}
 									on:dragover={handleDragOver}
-									on:drop={(event) => handleDrop(event, "Encoder", i)}
-									on:dragstart={(event) => handleDragStart(event, "Encoder", i)}
+									on:drop={(event) => handleDrop(event, "Encoder", sliderCount + i)}
+									on:dragstart={(event) => handleDragStart(event, "Encoder", sliderCount + i)}
 									{handlePaste}
 									square={true}
-									label="Slider {i + 1}"
+									label="Dial {i + 1}"
 									tabindex={-1}
 								/>
 							</div>
-						</div>
-					{/each}
-				</div>
-				<div class="flex flex-col gap-3 w-[148px]">
-					<button
-						class="flex items-center justify-center h-[128px] rounded-2xl bg-neutral-800 border border-neutral-600 text-3xl text-neutral-200 hover:border-blue-500 transition-colors"
-						aria-label="Next page"
-						title="Next page"
-						on:click|stopPropagation={() => flip(1)}>▶</button
-					>
-					<div class="rounded-2xl border border-dashed border-neutral-700" style="height: 256px" title="Room for a second slider"></div>
-				</div>
+						{/if}
+					</div>
+				{/each}
 			</div>
 		{/if}
 		</div>

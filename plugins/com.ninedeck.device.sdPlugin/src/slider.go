@@ -8,6 +8,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,14 +72,45 @@ type sliderAction struct {
 	settings map[string]any
 }
 
+// Everything below is kept per control: "<device>#<encoder position>". On the M1 positions 0 and 1
+// are the two sliders and 2 and 3 the two dials; on the 9-key jig position 0 is its one slider.
 var (
 	slMu       sync.Mutex
-	slActions  = map[string]*sliderAction{} // device -> our action on its slider
-	slLast     = map[string]int{}           // device -> last position (0-1000)
+	slActions  = map[string]*sliderAction{} // control -> our action on it
+	slLast     = map[string]int{}           // slider -> last position (0-1000)
 	slNameSent = map[string]string{}
-	slKey      = map[string]string{} // device -> what the slider controlled last ("action|app")
-	slPickup   = map[string]int{}    // device -> level (0-1000) the slider must reach to take over
+	slKey      = map[string]string{} // slider -> what it controlled last ("action|app")
+	slPickup   = map[string]int{}    // slider -> level (0-1000) it must reach to take over
 )
+
+func ctl(device string, pos int) string { return device + "#" + strconv.Itoa(pos) }
+
+// encoderPos reads the position out of a context ("<device>.<profile>.Encoder.<pos>.<index>").
+func encoderPos(context string) int {
+	parts := strings.Split(context, ".")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "Encoder" {
+			if n, err := strconv.Atoi(parts[i+1]); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// sliderCmd writes a slider command in the form the pad's firmware expects.
+func sliderCmd(p *pad, cmd string, idx int, val string) {
+	if p.m1 {
+		p.write(fmt.Sprintf("%s%d %s", cmd, idx+1, val))
+		return
+	}
+	switch cmd { // 9-key jig: one slider, older spellings
+	case "N":
+		p.write("N1 " + val)
+	default:
+		p.write(cmd + val)
+	}
+}
 
 // audioDev is one set of speakers or one microphone, as offered in the action's settings.
 type audioDev struct {
@@ -130,30 +162,34 @@ func levelOf(a *sliderAction) (float32, bool) {
 // startPickup: the slider now controls something else (another page, or a new action). Instead of
 // making the level jump to the slider, the slider only takes over once it passes the current level.
 // The pad shows that level as an orange mark on its bar.
-func startPickup(p *pad, a *sliderAction) {
+func startPickup(p *pad, idx int, a *sliderAction) {
+	key := ctl(p.id, idx)
 	lvl, ok := levelOf(a)
 	slMu.Lock()
-	pos, have := slLast[p.id]
+	pos, have := slLast[key]
 	if !ok || !have {
-		delete(slPickup, p.id)
+		delete(slPickup, key)
 		slMu.Unlock()
-		p.write("G-1")
+		sliderCmd(p, "G", idx, "-1")
 		return
 	}
 	target := int(lvl*1000 + 0.5)
 	if d := target - pos; d >= -15 && d <= 15 {
-		delete(slPickup, p.id)
+		delete(slPickup, key)
 		slMu.Unlock()
-		p.write("G-1")
+		sliderCmd(p, "G", idx, "-1")
 		return
 	}
-	slPickup[p.id] = target
+	slPickup[key] = target
 	slMu.Unlock()
-	p.write(fmt.Sprintf("G%d", target))
+	sliderCmd(p, "G", idx, strconv.Itoa(target))
 }
 
 // Firmware 0.6+ has the slider.
 func sliderCount(p *pad) int {
+	if p.m1 {
+		return p.sliders
+	}
 	if p.box > 0 && !newer("0.6", p.fw) {
 		return 1
 	}
@@ -190,10 +226,32 @@ func sliderName(a *sliderAction) string {
 	return "Slider"
 }
 
-func slActionFor(device string) *sliderAction {
+func slActionFor(device string, pos int) *sliderAction {
 	slMu.Lock()
 	defer slMu.Unlock()
-	return slActions[device]
+	return slActions[ctl(device, pos)]
+}
+
+// dialLabel: the short name the pad shows under a dial that carries one of our own actions.
+func dialLabel(a *sliderAction) string {
+	switch a.action {
+	case actMaster:
+		return "Master"
+	case actMic:
+		return "Mic"
+	case actSbMic:
+		return "Voice"
+	case actSbPc:
+		return "PC audio"
+	case actSbSound:
+		return "Sounds"
+	case actApp:
+		if app, _ := a.settings["app"].(string); app != "" {
+			return cleanLabel(strings.TrimSuffix(strings.ToLower(app), ".exe"))
+		}
+		return "App"
+	}
+	return ""
 }
 
 // Icon the pad draws at the bottom of its level bar: 1 speakers, 2 mic, 3 an app.
@@ -240,8 +298,10 @@ func actionRemoved(device, action string, settings map[string]any) {
 	slMu.Lock()
 	lvl, have := origLevel[key]
 	delete(origLevel, key)
-	if slKey[device] == key {
-		delete(slKey, device)
+	for k, v := range slKey {
+		if v == key && strings.HasPrefix(k, device+"#") {
+			delete(slKey, k)
+		}
 	}
 	slMu.Unlock()
 	if have {
@@ -249,20 +309,22 @@ func actionRemoved(device, action string, settings map[string]any) {
 	}
 }
 
-func updateSliderName(device string) {
+func updateSliderName(device string, idx int) {
 	p := padByID(device)
-	if p == nil || sliderCount(p) == 0 {
+	if p == nil || idx >= sliderCount(p) {
 		return
 	}
+	key := ctl(device, idx)
 	slMu.Lock()
-	name := sliderName(slActions[device])
-	same := slNameSent[device] == name
-	slNameSent[device] = name
+	a := slActions[key]
+	name := sliderName(a)
+	same := slNameSent[key] == name
+	slNameSent[key] = name
 	slMu.Unlock()
 	if !same {
-		p.write("N1 " + name)
+		sliderCmd(p, "N", idx, name)
 		if !newer("0.9.1", p.fw) {
-			p.write(fmt.Sprintf("Y%d", sliderIconOf(slActionFor(device))))
+			sliderCmd(p, "Y", idx, strconv.Itoa(sliderIconOf(a)))
 		}
 	}
 }
@@ -275,39 +337,41 @@ var (
 	uiValue = map[string]int{}
 )
 
-func showInApp(device string, v int) {
+func showInApp(device string, idx, v int) {
+	key := ctl(device, idx)
 	uiMu.Lock()
 	defer uiMu.Unlock()
-	uiValue[device] = v
+	uiValue[key] = v
 	sendNow := func() {
 		uiMu.Lock()
-		val := uiValue[device]
-		uiLast[device] = time.Now()
-		uiTimer[device] = nil
+		val := uiValue[key]
+		uiLast[key] = time.Now()
+		uiTimer[key] = nil
 		uiMu.Unlock()
-		send(map[string]any{"event": "orvoSlider", "payload": map[string]any{"device": device, "value": val}})
+		send(map[string]any{"event": "orvoSlider", "payload": map[string]any{"device": device, "index": idx, "value": val}})
 	}
-	if wait := 33*time.Millisecond - time.Since(uiLast[device]); wait > 0 {
-		if uiTimer[device] == nil {
-			uiTimer[device] = time.AfterFunc(wait, sendNow)
+	if wait := 33*time.Millisecond - time.Since(uiLast[key]); wait > 0 {
+		if uiTimer[key] == nil {
+			uiTimer[key] = time.AfterFunc(wait, sendNow)
 		}
 		return
 	}
-	uiLast[device] = time.Now()
-	go send(map[string]any{"event": "orvoSlider", "payload": map[string]any{"device": device, "value": v}})
+	uiLast[key] = time.Now()
+	go send(map[string]any{"event": "orvoSlider", "payload": map[string]any{"device": device, "index": idx, "value": v}})
 }
 
-func sliderMoved(p *pad, v int) {
-	showInApp(p.id, v)
+func sliderMoved(p *pad, idx, v int) {
+	key := ctl(p.id, idx)
+	showInApp(p.id, idx, v)
 	slMu.Lock()
-	last, had := slLast[p.id]
-	slLast[p.id] = v
-	a := slActions[p.id]
-	target, picking := slPickup[p.id]
+	last, had := slLast[key]
+	slLast[key] = v
+	a := slActions[key]
+	target, picking := slPickup[key]
 	if picking && had && ((last-target)*(v-target) <= 0 || abs(v-target) <= 15) {
-		delete(slPickup, p.id) // passed the current level: take over
+		delete(slPickup, key) // passed the current level: take over
 		picking = false
-		go p.write("G-1")
+		go sliderCmd(p, "G", idx, "-1")
 	}
 	slMu.Unlock()
 	if picking {
@@ -318,17 +382,36 @@ func sliderMoved(p *pad, v int) {
 		applyLevel(a, float32(v)/1000)
 		return
 	}
-	if a == nil {
-		slMu.Lock()
-		delete(slKey, p.id) // moved with nothing on it: the next action picks up again
-		slMu.Unlock()
-	}
+	slMu.Lock()
+	delete(slKey, key) // moved with nothing on it: the next action picks up again
+	slMu.Unlock()
 	// someone else's dial action: send the movement as dial turns (1 turn = 1 %)
 	if had {
 		if ticks := v/10 - last/10; ticks != 0 {
-			send(map[string]any{"event": "encoderChange", "payload": map[string]any{"device": p.id, "position": 0, "ticks": ticks}})
+			send(map[string]any{"event": "encoderChange", "payload": map[string]any{"device": p.id, "position": idx, "ticks": ticks}})
 		}
 	}
+}
+
+// dialTurned: one of the M1's dials moved by `steps` clicks. With one of our own volume actions on it
+// each click is 2 %; anything else gets the clicks as dial turns through OpenDeck.
+func dialTurned(p *pad, d, steps int) {
+	pos := p.sliders + d
+	if a := slActionFor(p.id, pos); a != nil {
+		if lvl, ok := levelOf(a); ok {
+			rememberOriginal(a)
+			lvl += float32(steps) * 0.02
+			if lvl < 0 {
+				lvl = 0
+			}
+			if lvl > 1 {
+				lvl = 1
+			}
+			applyLevel(a, lvl)
+			return
+		}
+	}
+	send(map[string]any{"event": "encoderChange", "payload": map[string]any{"device": p.id, "position": pos, "ticks": steps}})
 }
 
 func applyLevel(a *sliderAction, level float32) {
@@ -373,15 +456,18 @@ func handleActionEvent(msg []byte) {
 	case "willAppear", "didReceiveSettings":
 		a := &sliderAction{action: ev.Action, context: ev.Context, settings: ev.Payload.Settings}
 		key := targetKey(a)
+		pos := encoderPos(ev.Context)
 		slMu.Lock()
-		slActions[ev.Device] = a
-		changed := slKey[ev.Device] != key
-		slKey[ev.Device] = key
+		slActions[ctl(ev.Device, pos)] = a
+		changed := slKey[ctl(ev.Device, pos)] != key
+		slKey[ctl(ev.Device, pos)] = key
 		slMu.Unlock()
-		updateSliderName(ev.Device)
-		if changed && ev.Payload.Controller == "Encoder" {
-			if p := padByID(ev.Device); p != nil && sliderCount(p) > 0 {
-				go startPickup(p, a)
+		if p := padByID(ev.Device); p != nil && pos >= sliderCount(p) {
+			kickLabels() // on a dial: its name on the pad comes from the label loop
+		} else {
+			updateSliderName(ev.Device, pos)
+			if changed && ev.Payload.Controller == "Encoder" && p != nil {
+				go startPickup(p, pos, a)
 			}
 		}
 		send(map[string]any{"event": "setTitle", "context": ev.Context, "payload": map[string]any{"title": ""}}) // no words unless the user adds them
@@ -406,12 +492,14 @@ func handleActionEvent(msg []byte) {
 		}
 		return
 	case "willDisappear":
+		pos := encoderPos(ev.Context)
 		slMu.Lock()
-		if cur := slActions[ev.Device]; cur != nil && cur.context == ev.Context {
-			delete(slActions, ev.Device)
+		if cur := slActions[ctl(ev.Device, pos)]; cur != nil && cur.context == ev.Context {
+			delete(slActions, ctl(ev.Device, pos))
 		}
 		slMu.Unlock()
-		updateSliderName(ev.Device)
+		updateSliderName(ev.Device, pos)
+		kickLabels()
 	}
 	_ = fmt.Sprint
 }

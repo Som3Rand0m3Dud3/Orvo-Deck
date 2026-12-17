@@ -1,6 +1,7 @@
-// NineDeck device plugin for OpenDeck (OpenAction API).
-// Finds NineDeck pads on USB serial, registers each one with OpenDeck as a 3x4 deck,
-// forwards key presses, and shows the name of each key's assigned action on the pad's screen.
+// Orvo pad plugin for Orvo Studio (OpenAction API).
+// Finds Orvo pads on USB serial and registers each one with the app: the M1 (12 keys in a
+// 3 x 4 grid, 2 page keys, 2 sliders, 2 dials) and the 9-key test jig. It forwards key presses,
+// dial turns and slider moves, and shows each key's picture on the pad's screen.
 package main
 
 import (
@@ -15,8 +16,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,16 +34,15 @@ import (
 
 const (
 	namespace = "nd"
-	rows      = 3
-	cols      = 3
-	numKeys   = 11
+	maxKeys   = 12 // grid keys on the biggest pad (M1)
+	maxInputs = maxKeys + 2
 	labelMax  = 11
 )
 
-// pad key number (1..11) -> OpenDeck position in a 3x3 grid.
-// Keys 1-9 are the grid; 10 and 11 are the page keys, handled here (they flip pages), so -1.
-func keyToPos(k int) int {
-	if k >= 1 && k <= 9 {
+// pad key number -> position in the app's grid. The grid keys come first (1..9 on the jig,
+// 1..12 on the M1); the two after them are the page keys, handled here (they flip pages), so -1.
+func (p *pad) keyToPos(k int) int {
+	if k >= 1 && k <= p.keys {
 		return k - 1
 	}
 	return -1
@@ -53,6 +55,13 @@ type pad struct {
 	wmu     sync.Mutex
 	fw      string // firmware version the pad reports, e.g. "0.2"
 	box     int    // box size in pixels when the firmware can show pictures (0.3+), else 0
+	m1      bool   // an Orvo M1 (false = the 9-key jig)
+	keys    int    // grid keys: 9 or 12
+	rows    int
+	cols    int
+	sliders int
+	dials   int
+	dialSet [2]string // dial names the pad shows now
 	pmu     sync.Mutex
 	pending map[int][]byte // box index -> RGB565 picture (nil = empty), waiting to be sent
 	pageSet string
@@ -60,10 +69,10 @@ type pad struct {
 	page    string    // page (profile id) the pad shows now
 	flipped time.Time // when the pad's own page keys last changed page
 	flipHit bool      // that page change was drawn from the saved pictures
-	shown   [9][]byte // what each box shows now (to skip resending the same picture)
+	shown   [maxKeys][]byte // what each box shows now (to skip resending the same picture)
 	smu     sync.Mutex // one sender at a time (pad keys and app updates)
-	labels  [numKeys]string
-	sent    [numKeys]bool
+	labels  [maxInputs]string
+	sent    [maxInputs]bool
 	closed  bool
 }
 
@@ -142,6 +151,12 @@ func main() {
 			Taper      *int      `json:"taper"`
 			Flip       *int      `json:"flip"`
 			Recal      bool      `json:"recalibrate"`
+			Slider     *int      `json:"slider"`
+			Dial       *int      `json:"dial"`
+			DialFlip   *int      `json:"dialFlip"`
+			Rotate     *int      `json:"rotate"`
+			Brightness *int      `json:"brightness"`
+			Fkeys      *int      `json:"fkeys"`
 			SbMic      *float64  `json:"mic"`
 			SbSound    *float64  `json:"sound"`
 			SbMonitor  *float64  `json:"monitor"`
@@ -159,31 +174,43 @@ func main() {
 				queuePicture(ev.Device, ev.Profile, *ev.Position, img)
 			}
 		case "orvoPadSettings":
+			sl := 0
+			if ev.Slider != nil && *ev.Slider >= 0 && *ev.Slider < 2 {
+				sl = *ev.Slider
+			}
 			if ev.Taper != nil {
-				sliderTaper.Store(int32(*ev.Taper))
+				sliderTaper[sl].Store(int32(*ev.Taper))
 			}
 			if ev.Flip != nil {
-				sliderFlip.Store(int32(*ev.Flip))
+				sliderFlip[sl].Store(int32(*ev.Flip))
 			}
-			if ev.Recal {
-				padsMu.Lock()
-				for _, p := range pads {
-					if !newer("0.7", p.fw) {
+			if ev.Dial != nil && ev.DialFlip != nil && *ev.Dial >= 0 && *ev.Dial < 2 {
+				dialFlip[*ev.Dial].Store(int32(*ev.DialFlip))
+			}
+			if ev.Rotate != nil {
+				screenRotate.Store(int32(*ev.Rotate))
+			}
+			if ev.Brightness != nil {
+				screenBright.Store(int32(*ev.Brightness))
+			}
+			if ev.Fkeys != nil {
+				fkeys.Store(int32(*ev.Fkeys))
+			}
+			if ev.SlideMs != nil {
+				slideMs.Store(int32(*ev.SlideMs))
+			}
+			padsMu.Lock()
+			for _, p := range pads {
+				if ev.Recal && !newer("0.7", p.fw) && sl < sliderCount(p) {
+					if p.m1 {
+						p.write(fmt.Sprintf("C%d", sl+1))
+					} else {
 						p.write("C")
 					}
 				}
-				padsMu.Unlock()
+				applySettings(p)
 			}
-			if ev.SlideMs != nil || ev.Taper != nil || ev.Flip != nil {
-				if ev.SlideMs != nil {
-					slideMs.Store(int32(*ev.SlideMs))
-				}
-				padsMu.Lock()
-				for _, p := range pads {
-					applySettings(p)
-				}
-				padsMu.Unlock()
-			}
+			padsMu.Unlock()
 		case "orvoSoundboardLevels":
 			setSoundboardLevels(map[string]*float64{"mic": ev.SbMic, "sound": ev.SbSound, "monitor": ev.SbMonitor, "master": ev.SbMaster, "pc": ev.SbPc})
 		case "orvoPageImages":
@@ -212,7 +239,10 @@ func main() {
 	// give the pad back its normal behaviour
 	padsMu.Lock()
 	for _, p := range pads {
-		for k := 1; k <= numKeys; k++ {
+		if p.m1 {
+			continue // the M1 goes to its idle screen by itself once the app stops talking
+		}
+		for k := 1; k <= p.keys+2; k++ {
 			p.write(fmt.Sprintf("L%d %d", k, k))
 		}
 		p.write("H 1")
@@ -277,18 +307,34 @@ func tryOpen(portName, serialNo string) {
 	ok := false
 	fw := ""
 	box := 0
+	m1 := false
+	nRows, nCols, nSliders, nDials := 3, 3, 0, 0
 	for time.Now().Before(deadline) {
 		line, _ := rd.ReadString('\n')
-		if f := strings.Fields(strings.TrimSpace(line)); len(f) >= 2 && f[0] == "NINEDECK" {
+		if f := strings.Fields(strings.TrimSpace(line)); len(f) >= 2 && (f[0] == "NINEDECK" || f[0] == "ORVOM1") {
+			m1 = f[0] == "ORVOM1"
 			fw = f[1]
 			for i := 2; i+1 < len(f); i++ {
-				if f[i] == "BOX" {
-					box, _ = strconv.Atoi(f[i+1])
+				n, _ := strconv.Atoi(f[i+1])
+				switch f[i] {
+				case "BOX":
+					box = n
+				case "ROWS":
+					nRows = n
+				case "COLS":
+					nCols = n
+				case "SLIDERS":
+					nSliders = n
+				case "DIALS":
+					nDials = n
 				}
 			}
 			ok = true
 			break
 		}
+	}
+	if ok && m1 && (nRows*nCols < 1 || nRows*nCols > maxKeys || nSliders > 2 || nDials > 2) {
+		ok = false // a newer pad than this plugin knows
 	}
 	if !ok {
 		sp.Close()
@@ -299,14 +345,22 @@ func tryOpen(portName, serialNo string) {
 	if serialNo == "" {
 		serialNo = strings.ReplaceAll(portName, "\\", "")
 	}
-	p := &pad{id: namespace + "-" + serialNo, port: portName, sp: sp, fw: fw, box: box, pending: map[int][]byte{}}
+	p := &pad{id: namespace + "-" + serialNo, port: portName, sp: sp, fw: fw, box: box, pending: map[int][]byte{},
+		m1: m1, keys: nRows * nCols, rows: nRows, cols: nCols, sliders: nSliders, dials: nDials}
+	modelMu.Lock()
+	isM1[p.id] = m1
+	modelMu.Unlock()
 	padsMu.Lock()
 	pads[portName] = p
 	padsMu.Unlock()
 
-	migrateLayout(p.id)
+	if !m1 {
+		migrateLayout(p.id) // only the jig ever had the old 3x4 layout to move away from
+	}
 	slMu.Lock()
-	delete(slNameSent, p.id) // send the slider name / icon again
+	for i := 0; i < 2; i++ {
+		delete(slNameSent, ctl(p.id, i)) // send the slider names / icons again
+	}
 	slMu.Unlock()
 	if !newer("0.9.2", p.fw) {
 		// "I'm here" once a second: without it the pad shows its idle logo (app closed or crashed)
@@ -334,7 +388,7 @@ func tryOpen(portName, serialNo string) {
 	send(map[string]any{
 		"event": "registerDevice",
 		"payload": map[string]any{
-			"id": p.id, "name": "Orvo M1", "rows": rows, "columns": cols, "encoders": sliderCount(p), "type": 0,
+			"id": p.id, "name": padName(m1), "rows": p.rows, "columns": p.cols, "encoders": sliderCount(p) + p.dials, "type": 0,
 		},
 	})
 	log.Println("registered", p.id, "on", portName, "firmware", fw)
@@ -362,10 +416,37 @@ func reader(p *pad, rd *bufio.Reader) {
 			break
 		}
 		line = strings.TrimSpace(line)
-		// "S1 <0-1000>": the slider moved
-		if strings.HasPrefix(line, "S1 ") {
-			if v, err := strconv.Atoi(strings.TrimSpace(line[3:])); err == nil {
-				sliderMoved(p, v)
+		// "S<n> <0-1000>": slider n moved
+		if len(line) >= 4 && line[0] == 'S' && line[1] >= '1' && line[1] <= '2' && line[2] == ' ' {
+			idx := int(line[1] - '1')
+			if v, err := strconv.Atoi(strings.TrimSpace(line[3:])); err == nil && idx < sliderCount(p) {
+				sliderMoved(p, idx, v)
+			}
+			continue
+		}
+		// "DP<n> 1" / "DP<n> 0": dial n pushed / released
+		if strings.HasPrefix(line, "DP") {
+			parts := strings.Fields(line[2:])
+			if len(parts) == 2 {
+				if d, _ := strconv.Atoi(parts[0]); d >= 1 && d <= p.dials {
+					ev := "encoderUp"
+					if parts[1] == "1" {
+						ev = "encoderDown"
+					}
+					send(map[string]any{"event": ev, "payload": map[string]any{"device": p.id, "position": sliderCount(p) + d - 1}})
+				}
+			}
+			continue
+		}
+		// "D<n> <steps>": dial n turned, one step per click
+		if len(line) >= 4 && line[0] == 'D' {
+			parts := strings.Fields(line[1:])
+			if len(parts) == 2 {
+				d, _ := strconv.Atoi(parts[0])
+				steps, _ := strconv.Atoi(parts[1])
+				if d >= 1 && d <= p.dials && steps != 0 {
+					dialTurned(p, d-1, steps)
+				}
 			}
 			continue
 		}
@@ -376,11 +457,13 @@ func reader(p *pad, rd *bufio.Reader) {
 				continue
 			}
 			k, _ := strconv.Atoi(parts[0])
-			if (k == 10 || k == 11) && parts[1] == "1" {
-				flipPage(p, map[int]int{10: -1, 11: 1}[k])
+			if k == p.keys+1 || k == p.keys+2 {
+				if parts[1] == "1" {
+					flipPage(p, map[bool]int{true: -1, false: 1}[k == p.keys+1])
+				}
 				continue
 			}
-			pos := keyToPos(k)
+			pos := p.keyToPos(k)
 			if pos < 0 {
 				continue
 			}
@@ -417,7 +500,8 @@ type diskInstance struct {
 }
 
 type diskProfile struct {
-	Keys []*diskInstance `json:"keys"`
+	Keys    []*diskInstance `json:"keys"`
+	Sliders []*diskInstance `json:"sliders"` // the app's name for sliders and dials together
 }
 
 func configDir() string {
@@ -519,19 +603,22 @@ func labelLoop() {
 		padsMu.Unlock()
 
 		for _, p := range list {
+			if p.dials > 0 {
+				sendDialNames(p)
+			}
 			if p.box > 0 {
 				continue // this pad shows the app's pictures instead
 			}
 			prof := readProfile(p.id)
-			for k := 1; k <= numKeys; k++ {
-				pos := keyToPos(k)
+			for k := 1; k <= p.keys+2; k++ {
+				pos := p.keyToPos(k)
 				lbl := ""
 				if pos >= 0 && prof != nil && pos < len(prof.Keys) {
 					lbl = labelFor(prof.Keys[pos])
 				}
-				if k == 10 {
+				if k == p.keys+1 {
 					lbl = "<"
-				} else if k == 11 {
+				} else if k == p.keys+2 {
 					lbl = ">"
 				}
 				if !p.sent[k-1] || p.labels[k-1] != lbl {
@@ -541,6 +628,32 @@ func labelLoop() {
 					time.Sleep(15 * time.Millisecond)
 				}
 			}
+		}
+	}
+}
+
+// sendDialNames puts a short name under each dial on the pad's screen: our own action's name, or
+// the title / name of whatever other action sits on the dial.
+func sendDialNames(p *pad) {
+	prof := readProfile(p.id)
+	for d := 0; d < p.dials && d < 2; d++ {
+		pos := sliderCount(p) + d
+		name := ""
+		if a := slActionFor(p.id, pos); a != nil {
+			name = dialLabel(a)
+		}
+		if name == "" && prof != nil && pos < len(prof.Sliders) {
+			name = labelFor(prof.Sliders[pos])
+		}
+		if name == "" {
+			name = fmt.Sprintf("Dial %d", d+1)
+		}
+		if len(name) > 10 {
+			name = strings.TrimSpace(name[:10])
+		}
+		if p.dialSet[d] != name {
+			p.dialSet[d] = name
+			p.write(fmt.Sprintf("M%d %s", d+1, name))
 		}
 	}
 }
@@ -596,7 +709,7 @@ func flipPage(p *pad, step int) {
 			p.write(fmt.Sprintf("A %d", step)) // slide the new page in from the side of the key pressed
 		}
 		if ok {
-			for pos := 0; pos < 9; pos++ {
+			for pos := 0; pos < p.keys; pos++ {
 				sendBox(p, pos, cached[pos])
 			}
 		}
@@ -630,7 +743,7 @@ func catchUp(p *pad, page string) {
 		return
 	}
 	changed := false
-	for pos := 0; pos < 9; pos++ {
+	for pos := 0; pos < p.keys; pos++ {
 		if sendBox(p, pos, cached[pos]) {
 			changed = true
 		}
@@ -643,27 +756,56 @@ func catchUp(p *pad, page string) {
 // slide speed chosen in Orvo Studio (ms, 0 = no slide)
 var slideMs atomic.Int32
 
-// slider curve chosen in Orvo Studio (0 = linear B pot, 1 = audio A pot, -1 = not set)
-var sliderTaper atomic.Int32
+// Per slider, as chosen in Orvo Studio; -1 = not set, leave the pad as it is.
+var sliderTaper [2]atomic.Int32 // 0 = linear B pot, 1 = audio A pot
+var sliderFlip [2]atomic.Int32  // 1 = direction flipped
 
-// slider direction chosen in Orvo Studio (1 = flipped, -1 = not set)
-var sliderFlip atomic.Int32
+// M1 only; -1 = not set.
+var dialFlip [2]atomic.Int32 // 1 = dial direction flipped
+var screenRotate atomic.Int32 // 1 = screen turned 180 degrees
+var screenBright atomic.Int32 // 5-100 %
+var fkeys atomic.Int32        // 1 = keys send F13-F24 while Orvo Studio is closed
 
 func init() {
 	slideMs.Store(180)
-	sliderTaper.Store(-1)
-	sliderFlip.Store(-1)
+	for i := 0; i < 2; i++ {
+		sliderTaper[i].Store(-1)
+		sliderFlip[i].Store(-1)
+		dialFlip[i].Store(-1)
+	}
+	screenRotate.Store(-1)
+	screenBright.Store(-1)
+	fkeys.Store(-1)
 }
 
 func applySettings(p *pad) {
 	if p.box > 0 && !newer("0.5", p.fw) {
 		p.write(fmt.Sprintf("V %d", slideMs.Load()))
 	}
-	if t := sliderTaper.Load(); t >= 0 && !newer("0.7", p.fw) {
-		p.write(fmt.Sprintf("T %d", t))
+	for i := 0; i < sliderCount(p) && i < 2; i++ {
+		if t := sliderTaper[i].Load(); t >= 0 && !newer("0.7", p.fw) {
+			sliderCmd(p, "T", i, strconv.Itoa(int(t)))
+		}
+		if f := sliderFlip[i].Load(); f >= 0 && !newer("0.8", p.fw) {
+			sliderCmd(p, "R", i, strconv.Itoa(int(f)))
+		}
 	}
-	if f := sliderFlip.Load(); f >= 0 && !newer("0.8", p.fw) {
-		p.write(fmt.Sprintf("R %d", f))
+	if !p.m1 {
+		return
+	}
+	for d := 0; d < p.dials && d < 2; d++ {
+		if f := dialFlip[d].Load(); f >= 0 {
+			p.write(fmt.Sprintf("J%d %d", d+1, f))
+		}
+	}
+	if r := screenRotate.Load(); r >= 0 {
+		p.write(fmt.Sprintf("O %d", r))
+	}
+	if b := screenBright.Load(); b >= 5 {
+		p.write(fmt.Sprintf("U %d", b))
+	}
+	if f := fkeys.Load(); f >= 0 {
+		p.write(fmt.Sprintf("X %d", f))
 	}
 }
 
@@ -671,10 +813,10 @@ func applySettings(p *pad) {
 
 var (
 	cacheMu sync.Mutex
-	cache   = map[string]map[string][9][]byte{} // device -> page -> box pictures (pad format)
+	cache   = map[string]map[string][maxKeys][]byte{} // device -> page -> box pictures (pad format)
 )
 
-func pageCache(device, page string) ([9][]byte, bool) {
+func pageCache(device, page string) ([maxKeys][]byte, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	c, ok := cache[device][page]
@@ -685,7 +827,7 @@ func setCacheBox(device, page string, pos int, pix []byte) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	if cache[device] == nil {
-		cache[device] = map[string][9][]byte{}
+		cache[device] = map[string][maxKeys][]byte{}
 	}
 	c := cache[device][page]
 	c[pos] = pix
@@ -697,15 +839,15 @@ func storePage(device, page string, images []*string) {
 	if p == nil || p.box == 0 {
 		return
 	}
-	var c [9][]byte
-	for i := 0; i < 9 && i < len(images); i++ {
+	var c [maxKeys][]byte
+	for i := 0; i < p.keys && i < len(images); i++ {
 		if images[i] != nil && *images[i] != "" {
 			c[i] = toRGB565(*images[i], p.box)
 		}
 	}
 	cacheMu.Lock()
 	if cache[device] == nil {
-		cache[device] = map[string][9][]byte{}
+		cache[device] = map[string][maxKeys][]byte{}
 	}
 	cache[device][page] = c
 	cacheMu.Unlock()
@@ -892,7 +1034,29 @@ func renumber(v any, oldPos, newPos int) {
 // ---------- firmware updates (asked for by Orvo Studio) ----------
 
 // The newest firmware ships next to this plugin as firmware/ninedeck-fw.uf2.
-const latestFirmware = "0.9.6"
+const latestJigFirmware = "0.9.6"
+const latestM1Firmware = "1.0.1"
+
+var (
+	modelMu sync.Mutex
+	isM1    = map[string]bool{} // device id -> it is an M1
+)
+
+func padName(m1 bool) string {
+	if m1 {
+		return "Orvo M1"
+	}
+	return "Orvo test jig"
+}
+
+func latestFor(device string) string {
+	modelMu.Lock()
+	defer modelMu.Unlock()
+	if isM1[device] {
+		return latestM1Firmware
+	}
+	return latestJigFirmware
+}
 
 var (
 	updMu    sync.Mutex
@@ -917,9 +1081,13 @@ func newer(a, b string) bool { // is version a newer than b?
 }
 
 func sendStatus(device, fw, state, message string) {
+	latest := latestFor(device)
+	modelMu.Lock()
+	name := padName(isM1[device])
+	modelMu.Unlock()
 	send(map[string]any{"event": "orvoPadStatus", "payload": map[string]any{
-		"device": device, "name": "Orvo M1", "firmware": fw, "latest": latestFirmware,
-		"updateAvailable": fw != "" && newer(latestFirmware, fw), "state": state, "message": message,
+		"device": device, "name": name, "firmware": fw, "latest": latest,
+		"updateAvailable": fw != "" && newer(latest, fw), "state": state, "message": message,
 	}})
 }
 
@@ -943,7 +1111,12 @@ func updateFirmware(device string) {
 		fail("", "The pad is not connected.")
 		return
 	}
-	image, err := os.ReadFile(filepath.Join(exeDir(), "firmware", "ninedeck-fw.uf2"))
+	fwFile, wantChip := "ninedeck-fw.uf2", "RP2040"
+	if p.m1 {
+		fwFile, wantChip = "orvo-m1-fw.uf2", "RP2350"
+	}
+	latest := latestFor(device)
+	image, err := os.ReadFile(filepath.Join(exeDir(), "firmware", fwFile))
 	if err != nil {
 		fail(p.fw, "The firmware file is missing from the plugin.")
 		return
@@ -974,14 +1147,17 @@ func updateFirmware(device string) {
 	drive := ""
 	for i := 0; i < 40 && drive == ""; i++ {
 		time.Sleep(500 * time.Millisecond)
-		drive = findUF2Drive()
+		drive = findUF2Drive(wantChip)
+		if drive == "" && runtime.GOOS == "linux" && i >= 3 && i%4 == 3 {
+			mountUF2Drive(wantChip) // many Linux desktops don't open a new USB drive by themselves
+		}
 	}
 	if drive == "" {
 		fail(p.fw, "The pad did not show up as an update drive. Hold BOOTSEL while plugging it in, then try again.")
 		return
 	}
-	sendStatus(device, p.fw, "updating", "Installing firmware v"+latestFirmware+"…")
-	if err := os.WriteFile(filepath.Join(drive, "NINEDECK.UF2"), image, 0o644); err != nil {
+	sendStatus(device, p.fw, "updating", "Installing firmware v"+latest+"…")
+	if err := os.WriteFile(filepath.Join(drive, "ORVO.UF2"), image, 0o644); err != nil {
 		fail(p.fw, "Could not copy the firmware to the pad: "+err.Error())
 		return
 	}
@@ -998,8 +1174,24 @@ func updateFirmware(device string) {
 	}()
 }
 
-// findUF2Drive looks for the Raspberry Pi update drive (it holds INFO_UF2.TXT).
-func findUF2Drive() string {
+// mountUF2Drive asks the desktop to open the update drive (Linux), so its files can be reached.
+func mountUF2Drive(chip string) {
+	label := "RPI-RP2"
+	if chip == "RP2350" {
+		label = "RP2350"
+	}
+	dev := "/dev/disk/by-label/" + label
+	if !fileExists(dev) {
+		return
+	}
+	if err := exec.Command("udisksctl", "mount", "-b", dev).Run(); err != nil {
+		log.Println("could not mount the update drive:", err)
+	}
+}
+
+// findUF2Drive looks for the Raspberry Pi update drive (it holds INFO_UF2.TXT) of the right chip,
+// so an M1 never gets the jig's firmware or the other way round.
+func findUF2Drive(chip string) string {
 	var candidates []string
 	if os.PathSeparator == '\\' {
 		for c := 'D'; c <= 'Z'; c++ {
@@ -1015,7 +1207,9 @@ func findUF2Drive() string {
 	for _, c := range candidates {
 		b, err := os.ReadFile(filepath.Join(c, "INFO_UF2.TXT"))
 		if err == nil && (strings.Contains(string(b), "RP2") || strings.Contains(string(b), "UF2 Bootloader")) {
-			return c
+			if is2350 := strings.Contains(string(b), "RP2350"); is2350 == (chip == "RP2350") {
+				return c
+			}
 		}
 	}
 	return ""
@@ -1038,7 +1232,7 @@ func padByID(device string) *pad {
 // later together with any other boxes that change at the same time, so a page change shows at once.
 func queuePicture(device, profile string, pos int, dataURL string) {
 	p := padByID(device)
-	if p == nil || p.box == 0 || pos < 0 || pos > 8 {
+	if p == nil || p.box == 0 || pos < 0 || pos >= p.keys {
 		if p != nil && p.box == 0 {
 			kickLabels()
 		}
@@ -1081,7 +1275,7 @@ func flushPictures(p *pad) {
 		return
 	}
 	changed := false
-	for pos := 0; pos < 9; pos++ {
+	for pos := 0; pos < p.keys; pos++ {
 		if pix, ok := pending[pos]; ok && sendBox(p, pos, pix) {
 			changed = true
 		}

@@ -24,11 +24,21 @@
 		// Tell the pad plugin the chosen slide speed.
 		try {
 			const saved = localStorage.getItem("orvo-slide-ms");
-			const taper = localStorage.getItem("orvo-slider-taper");
+			const get = (k: string) => localStorage.getItem(k);
 			invoke("orvo_pad_settings", {
 				slideMs: saved != null ? parseInt(saved) || 0 : 180,
-				taper: taper == "1" ? 1 : 0,
-				flip: localStorage.getItem("orvo-slider-flip") == "1",
+				slider: 0,
+				taper: get("orvo-slider-taper") == "1" ? 1 : 0,
+				flip: get("orvo-slider-flip") == "1",
+			}).catch(() => {});
+			// Orvo M1: second slider, dials, screen and the F13-F24 keys
+			invoke("orvo_pad_settings", { slider: 1, taper: get("orvo-slider2-taper") == "1" ? 1 : 0, flip: get("orvo-slider2-flip") == "1" }).catch(() => {});
+			invoke("orvo_pad_settings", { dial: 0, dialFlip: get("orvo-dial1-flip") == "1" }).catch(() => {});
+			invoke("orvo_pad_settings", { dial: 1, dialFlip: get("orvo-dial2-flip") == "1" }).catch(() => {});
+			invoke("orvo_pad_settings", {
+				rotate: get("orvo-pad-rotate") == "1",
+				brightness: Math.min(100, Math.max(5, parseInt(get("orvo-pad-bright") ?? "100") || 100)),
+				fkeys: get("orvo-pad-fkeys") == "1",
 			}).catch(() => {});
 		} catch {}
 		const unlisten = listen("pad_status", ({ payload }: { payload: PadStatus }) => {

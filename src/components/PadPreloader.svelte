@@ -69,10 +69,11 @@
 			for (const id of [...new Set(pages)]) {
 				const page: Profile = await invoke("orvo_get_profile", { device, id });
 				// Only redraw pages whose boxes changed (flipping pages alone changes nothing).
-				const signature = JSON.stringify([page.keys.slice(0, 9), $settings?.rotation ?? 0]);
+				const count = Math.min(page.keys.length, 12); // 9 on the jig, 12 on the M1
+				const signature = JSON.stringify([page.keys.slice(0, count), $settings?.rotation ?? 0]);
 				if (drawn.get(id) == signature) continue;
 				const images: (string | null)[] = [];
-				for (let i = 0; i < 9; i++) images.push(await picture(page.keys[i] ?? null));
+				for (let i = 0; i < count; i++) images.push(await picture(page.keys[i] ?? null));
 				await invoke("orvo_page_images", { device, profile: id, images });
 				drawn.set(id, signature);
 			}

@@ -38,32 +38,72 @@
 		invoke("orvo_pad_settings", { slideMs: value }).catch(() => {});
 	}
 
-	// Slider: linear (B) or audio-taper (A) pot, and calibration
-	let taper = 0;
+	// Sliders: linear (B) or audio-taper (A) pot, direction and calibration, kept per slider.
+	// (The 9-key jig has one slider; the M1 has two.)
+	const taperKey = (i: number) => (i == 0 ? "orvo-slider-taper" : "orvo-slider2-taper");
+	const flipKey = (i: number) => (i == 0 ? "orvo-slider-flip" : "orvo-slider2-flip");
+	let tapers = [0, 0];
+	let flips = [false, false];
 	try {
-		taper = localStorage.getItem("orvo-slider-taper") == "1" ? 1 : 0;
+		for (const i of [0, 1]) {
+			tapers[i] = localStorage.getItem(taperKey(i)) == "1" ? 1 : 0;
+			flips[i] = localStorage.getItem(flipKey(i)) == "1";
+		}
 	} catch {}
-	function setTaper(value: number) {
-		taper = value;
+	function setTaper(i: number, value: number) {
+		tapers[i] = value;
 		try {
-			localStorage.setItem("orvo-slider-taper", String(value));
+			localStorage.setItem(taperKey(i), String(value));
 		} catch {}
-		invoke("orvo_pad_settings", { taper: value }).catch(() => {});
+		invoke("orvo_pad_settings", { slider: i, taper: value }).catch(() => {});
 	}
-	let flip = false;
+	function setFlip(i: number, value: boolean) {
+		flips[i] = value;
+		try {
+			localStorage.setItem(flipKey(i), value ? "1" : "0");
+		} catch {}
+		invoke("orvo_pad_settings", { slider: i, flip: value }).catch(() => {});
+	}
+	function recalibrate(i: number) {
+		invoke("orvo_pad_settings", { slider: i, recalibrate: true }).catch(() => {});
+		message(`Look at the pad's screen. Move slider ${i + 1} to each point it asks for and press key 1:\n\n1. Bottom\n2. One quarter up\n3. Middle\n4. Three quarters up\n5. Top`, { title: `Slider ${i + 1} calibration`, kind: "info" });
+	}
+
+	// M1 only: dial direction, screen, and the F13-F24 keys while Orvo Studio is closed
+	let dialFlips = [false, false];
+	let padRotate = false;
+	let padBright = 100;
+	let padFkeys = false;
 	try {
-		flip = localStorage.getItem("orvo-slider-flip") == "1";
+		dialFlips = [localStorage.getItem("orvo-dial1-flip") == "1", localStorage.getItem("orvo-dial2-flip") == "1"];
+		padRotate = localStorage.getItem("orvo-pad-rotate") == "1";
+		padBright = Math.min(100, Math.max(5, parseInt(localStorage.getItem("orvo-pad-bright") ?? "100") || 100));
+		padFkeys = localStorage.getItem("orvo-pad-fkeys") == "1";
 	} catch {}
-	function setFlip(value: boolean) {
-		flip = value;
+	function savePad(key: string, value: string) {
 		try {
-			localStorage.setItem("orvo-slider-flip", value ? "1" : "0");
+			localStorage.setItem(key, value);
 		} catch {}
-		invoke("orvo_pad_settings", { flip: value }).catch(() => {});
 	}
-	function recalibrate() {
-		invoke("orvo_pad_settings", { recalibrate: true }).catch(() => {});
-		message("Look at the pad's screen. Slide to each point it asks for and press key 1:\n\n1. Bottom\n2. One quarter up\n3. Middle\n4. Three quarters up\n5. Top", { title: "Slider calibration (test)", kind: "info" });
+	function setDialFlip(d: number, value: boolean) {
+		dialFlips[d] = value;
+		savePad(d == 0 ? "orvo-dial1-flip" : "orvo-dial2-flip", value ? "1" : "0");
+		invoke("orvo_pad_settings", { dial: d, dialFlip: value }).catch(() => {});
+	}
+	function setRotate(value: boolean) {
+		padRotate = value;
+		savePad("orvo-pad-rotate", value ? "1" : "0");
+		invoke("orvo_pad_settings", { rotate: value }).catch(() => {});
+	}
+	function setBright(value: number) {
+		padBright = value;
+		savePad("orvo-pad-bright", String(value));
+		invoke("orvo_pad_settings", { brightness: value }).catch(() => {});
+	}
+	function setFkeys(value: boolean) {
+		padFkeys = value;
+		savePad("orvo-pad-fkeys", value ? "1" : "0");
+		invoke("orvo_pad_settings", { fkeys: value }).catch(() => {});
 	}
 
 	let testVersions = true;
@@ -218,13 +258,31 @@
 			<input type="range" min="0" max="500" step="10" value={slideMs} on:change={(e) => setSlide(parseInt(e.currentTarget.value))} aria-label="Page slide speed in milliseconds" />
 			<span class="text-sm text-neutral-400 tabular-nums">{slideMs == 0 ? "no slide" : `${slideMs} ms`}</span>
 		</div>
-		<div class="flex flex-row flex-wrap items-center gap-2 mt-3">
-			<span class="text-neutral-400">Slider type:</span>
-			<button class="px-3 h-9 rounded-lg text-sm border border-neutral-600" class:bg-neutral-900={taper == 0} class:text-neutral-100={taper == 0} on:click={() => setTaper(0)}>Linear (B)</button>
-			<button class="px-3 h-9 rounded-lg text-sm border border-neutral-600" class:bg-neutral-900={taper == 1} class:text-neutral-100={taper == 1} on:click={() => setTaper(1)}>Audio (A)</button>
-			<button class="px-3 h-9 rounded-lg text-sm border border-neutral-600" on:click={recalibrate}>Calibrate slider (test)…</button>
-			<label class="flex items-center gap-2 ml-2 text-sm text-neutral-400"><input type="checkbox" checked={flip} on:change={(e) => setFlip(e.currentTarget.checked)} /> Flip direction</label>
+		{#each [0, 1] as i}
+			<div class="flex flex-row flex-wrap items-center gap-2 mt-3">
+				<span class="text-neutral-400">Slider {i + 1}:</span>
+				<button class="px-3 h-9 rounded-lg text-sm border border-neutral-600" class:bg-neutral-900={tapers[i] == 0} class:text-neutral-100={tapers[i] == 0} on:click={() => setTaper(i, 0)}>Linear (B)</button>
+				<button class="px-3 h-9 rounded-lg text-sm border border-neutral-600" class:bg-neutral-900={tapers[i] == 1} class:text-neutral-100={tapers[i] == 1} on:click={() => setTaper(i, 1)}>Audio (A)</button>
+				<button class="px-3 h-9 rounded-lg text-sm border border-neutral-600" on:click={() => recalibrate(i)}>Calibrate…</button>
+				<label class="flex items-center gap-2 ml-2 text-sm text-neutral-400"><input type="checkbox" checked={flips[i]} on:change={(e) => setFlip(i, e.currentTarget.checked)} /> Flip direction</label>
+			</div>
+		{/each}
+		<p class="text-xs text-neutral-500 mt-1">Slider 2 and the settings below are for the Orvo M1.</p>
+		<div class="flex flex-row flex-wrap items-center gap-4 mt-3">
+			<span class="text-neutral-400">Dials:</span>
+			{#each [0, 1] as d}
+				<label class="flex items-center gap-2 text-sm text-neutral-400"><input type="checkbox" checked={dialFlips[d]} on:change={(e) => setDialFlip(d, e.currentTarget.checked)} /> Flip dial {d + 1}</label>
+			{/each}
 		</div>
+		<div class="flex flex-row flex-wrap items-center gap-3 mt-3">
+			<span class="text-neutral-400">Screen brightness:</span>
+			<input type="range" min="5" max="100" step="5" value={padBright} on:change={(e) => setBright(parseInt(e.currentTarget.value))} aria-label="Pad screen brightness in percent" />
+			<span class="text-sm text-neutral-400 tabular-nums">{padBright}%</span>
+			<label class="flex items-center gap-2 ml-2 text-sm text-neutral-400"><input type="checkbox" checked={padRotate} on:change={(e) => setRotate(e.currentTarget.checked)} /> Turn the screen 180°</label>
+		</div>
+		<label class="flex items-center gap-2 mt-3 text-sm text-neutral-400" title="Off: the keys do nothing until Orvo Studio is running. On: they act as the keyboard keys F13 to F24, for shortcuts in games or other apps. On Linux some of those keys already do things (F13 opens Settings, F21 switches the touchpad).">
+			<input type="checkbox" checked={padFkeys} on:change={(e) => setFkeys(e.currentTarget.checked)} /> Keys send F13–F24 while Orvo Studio is closed
+		</label>
 	</div>
 
 	{#if $settings}
