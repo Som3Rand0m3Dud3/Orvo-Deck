@@ -47,13 +47,13 @@ export const dur = (ms: number) => (get(reduced) ? Math.min(ms, SHORT) : ms);
 // Linux only: the window is being drawn without the graphics card (see Settings). Moving a whole
 // page costs too much then, so the big movements become short fades.
 export const lite = writable(false);
-export type GfxState = { choice: boolean; on: boolean; trial: boolean };
+export type GfxState = { choice: boolean; on: boolean; trial: boolean; compositing: boolean; direct: boolean };
 export const gfx = writable<GfxState | null>(null);
 import("@tauri-apps/api/core")
 	.then(({ invoke }) => invoke<GfxState>("orvo_gfx_state"))
 	.then((state) => {
 		gfx.set(state);
-		lite.set(!!state && !state.on);
+		lite.set(!!state && !(state.on && state.compositing));
 	})
 	.catch(() => {});
 

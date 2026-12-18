@@ -268,6 +268,8 @@
 		<p class="mx-2 mb-3 max-w-[34rem] text-xs text-neutral-500">
 			Draws the app with your graphics card, which makes every animation smooth. Off by default on Linux because a few graphics drivers show a blank window with it. Turning it
 			on restarts Orvo Studio and asks if everything looks right; if nobody answers, it switches itself back off.
+			<br />
+			<span class="text-neutral-400">Running now: drawing on the graphics card {$gfx.compositing ? "yes" : "no"} · frames sent straight to the screen {$gfx.direct ? "yes" : "no"}</span>
 		</p>
 	{/if}
 

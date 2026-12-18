@@ -121,18 +121,23 @@ async fn main() {
 	#[cfg(target_os = "linux")]
 	// SAFETY: std::env::set_var can cause race conditions in multithreaded contexts. We have not spawned any other threads at this point.
 	unsafe {
-		std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-		// Drawing with the graphics card is what makes the app's motion smooth, but on some
-		// Linux systems it leaves the window blank, so it is a choice (Settings), off until the
-		// person has turned it on and confirmed the window still looks right.
-		// (A restart hands this run the previous run's environment: undo what that run set.)
-		if std::env::var_os("ORVO_SET_COMPOSITING").is_some() {
-			std::env::remove_var("WEBKIT_DISABLE_COMPOSITING_MODE");
+		// Drawing with the graphics card and handing its frames straight to the screen is what
+		// makes the app's motion smooth, but on some Linux graphics drivers it leaves the window
+		// blank or crashes, so it is a choice (Settings > Smooth graphics): off until the person
+		// has turned it on and confirmed the window still looks right. Off = the web engine
+		// composes on the processor (no compositing) and copies frames instead of sharing them
+		// (no DMABUF renderer). A restart hands this run the previous run's environment, so both
+		// switches are set afresh every time; ORVO_KEEP_WEBKIT_ENV=1 leaves them to the person.
+		if std::env::var_os("ORVO_KEEP_WEBKIT_ENV").is_none() {
+			let on = frontend::gfx::start();
+			for name in ["WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"] {
+				if on {
+					std::env::remove_var(name);
+				} else {
+					std::env::set_var(name, "1");
+				}
+			}
 			std::env::remove_var("ORVO_SET_COMPOSITING");
-		}
-		if !frontend::gfx::start() && std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
-			std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-			std::env::set_var("ORVO_SET_COMPOSITING", "1");
 		}
 	}
 

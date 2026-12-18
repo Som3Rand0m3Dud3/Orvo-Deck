@@ -295,7 +295,10 @@
 	async function settle() {
 		await tick();
 		if (!flipEl || flipEl.offsetParent == null) return (lastBox = null);
-		const box = flipEl.getBoundingClientRect();
+		// Measured against the pad's own area, so a page that is itself sliding (a tab change)
+		// can't be mistaken for the pad having moved.
+		const [own, room] = [flipEl.getBoundingClientRect(), roomEl?.getBoundingClientRect()];
+		const box = new DOMRect(own.left - (room?.left ?? 0), own.top - (room?.top ?? 0), own.width, own.height);
 		const was = lastBox;
 		lastBox = box;
 		if (!was || !box.width || $lite) return;
@@ -304,7 +307,9 @@
 		if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && Math.abs(scale - 1) < 0.03) return;
 		play(flipEl, [{ transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transformOrigin: "0 0", transform: "none" }], PANEL_MS, EASE);
 	}
+	let roomEl: HTMLElement | null = null;
 	function watchRoom(node: HTMLElement) {
+		roomEl = node;
 		const watch = new ResizeObserver(settle);
 		watch.observe(node);
 		return { destroy: () => watch.disconnect() };

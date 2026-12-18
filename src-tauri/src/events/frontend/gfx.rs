@@ -34,8 +34,9 @@ fn write(state: &str) -> std::io::Result<()> {
 pub fn start() -> bool {
 	let state = file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
 	match state.trim() {
-		"on" => ON.store(true, Ordering::Relaxed),
-		"trial" => {
+		"full" => ON.store(true, Ordering::Relaxed),
+		// ("on" is from 0.10.5, where it meant half of this: it gets asked again.)
+		"trial" | "on" => {
 			// If this run can't draw, the next one must start the safe way without any help.
 			let _ = write("off");
 			ON.store(true, Ordering::Relaxed);
@@ -53,12 +54,23 @@ pub struct GfxState {
 	on: bool,
 	/// this run is the trial: ask whether to keep it
 	trial: bool,
+	/// what the web engine was really started with (Linux): composing on the graphics card, and
+	/// handing frames straight to the screen instead of copying them
+	compositing: bool,
+	direct: bool,
 }
 
 #[command]
 pub fn orvo_gfx_state() -> GfxState {
 	let linux = cfg!(target_os = "linux");
-	GfxState { choice: linux, on: !linux || ON.load(Ordering::Relaxed), trial: TRIAL.load(Ordering::Relaxed) }
+	let unset = |name: &str| std::env::var_os(name).is_none_or(|v| v != "1");
+	GfxState {
+		choice: linux,
+		on: !linux || ON.load(Ordering::Relaxed),
+		trial: TRIAL.load(Ordering::Relaxed),
+		compositing: !linux || unset("WEBKIT_DISABLE_COMPOSITING_MODE"),
+		direct: !linux || unset("WEBKIT_DISABLE_DMABUF_RENDERER"),
+	}
 }
 
 /// Turns graphics-card drawing on (as a trial) or off, and restarts to apply it.
@@ -72,6 +84,6 @@ pub async fn orvo_gfx_request(app: AppHandle, on: bool) -> Result<(), Error> {
 #[command]
 pub fn orvo_gfx_keep() -> Result<(), Error> {
 	TRIAL.store(false, Ordering::Relaxed);
-	write("on")?;
+	write("full")?;
 	Ok(())
 }
