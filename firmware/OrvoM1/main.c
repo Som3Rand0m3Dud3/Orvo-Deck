@@ -54,7 +54,7 @@
 #include "fonts.h"
 #include "logo.h"
 
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.1.1"
 
 // ---- pins (from the board netlist) ----
 #define N_KEYS 12
@@ -465,23 +465,27 @@ static int dialPos[2];
 static char dialName[2][16] = {"", ""};
 
 static int col_x(int k) { return PX + k * (PKW + GAP); }
-static int box_x(int i) { return i < N_KEYS ? GX + (i % 3) * (BOX + GAP) : col_x(i - N_KEYS) + (PKW - BOX) / 2; }
+// A dial's box is as wide as the slider bar above it; its picture sits in the middle.
+static int box_x(int i) { return i < N_KEYS ? GX + (i % 3) * (BOX + GAP) : col_x(i - N_KEYS); }
+static int box_w(int i) { return i < N_KEYS ? BOX : PKW; }
 static int box_y(int i) { return i < N_KEYS ? GY + (i / 3) * (BOX + GAP) : DIALBOX_Y; }
 // box i is held down: a key, or (boxes 13 / 14) a dial pushed in
 static bool box_pressed(int i) { return i < N_KEYS ? state[i] : state[IN_DIAL1 + i - N_KEYS]; }
 
 static void compose_box(int i) {
-    int x0 = box_x(i), y0 = box_y(i);
+    int x0 = box_x(i), y0 = box_y(i), w = box_w(i), off = (w - BOX) / 2;
     for (int y = 0; y < BOX; y++)
-        for (int x = 0; x < BOX; x++) {
+        for (int x = 0; x < w; x++) {
             uint16_t c;
-            if (!rr_inside(x, y, BOX, BOX, RADIUS)) c = C_BG;
-            else if (hasPicture[i]) c = boxes[i][y * BOX + x];
-            else c = C_KEY;
+            if (!rr_inside(x, y, w, BOX, RADIUS)) c = C_BG;
+            else if (hasPicture[i]) {                   // beside the picture: its own edge colour carries on
+                int px = x - off;
+                c = boxes[i][y * BOX + (px < 0 ? 0 : px >= BOX ? BOX - 1 : px)];
+            } else c = C_KEY;
             frame[(y0 + y) * SW + x0 + x] = c;
         }
     if (!hasPicture[i]) {
-        draw_rrect(x0, y0, BOX, BOX, RADIUS, C_EDGE);
+        draw_rrect(x0, y0, w, BOX, RADIUS, C_EDGE);
         if (demo && i < N_KEYS) {
             char t[4];
             snprintf(t, sizeof t, "%d", i + 1);
@@ -489,8 +493,8 @@ static void compose_box(int i) {
         }
     }
     if (box_pressed(i)) {
-        draw_rrect(x0, y0, BOX, BOX, RADIUS, C_ACCENT);
-        draw_rrect(x0 + 1, y0 + 1, BOX - 2, BOX - 2, RADIUS - 1, C_ACCENT);
+        draw_rrect(x0, y0, w, BOX, RADIUS, C_ACCENT);
+        draw_rrect(x0 + 1, y0 + 1, w - 2, BOX - 2, RADIUS - 1, C_ACCENT);
     }
 }
 
@@ -627,7 +631,7 @@ static void compose_all(void) {
     for (int i = 0; i < N_KEYS; i++) compose_box(i);
     compose_panel();
 }
-static void push_box(int i) { compose_box(i); push(box_x(i), box_y(i), BOX, BOX); }
+static void push_box(int i) { compose_box(i); push(box_x(i), box_y(i), box_w(i), BOX); }
 static void push_pagekey(int k) { compose_pagekey(k); push(col_x(k), GY, PKW, PKH); }
 // While a dial's card covers the bars they are not redrawn; they are drawn fresh when it closes.
 static void push_bar(int k) { if (popDial >= 0) return; compose_bar(k); push(col_x(k), BAR_Y, PKW, BAR_H); }

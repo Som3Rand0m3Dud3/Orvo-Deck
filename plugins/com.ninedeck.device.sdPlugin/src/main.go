@@ -1053,7 +1053,7 @@ func renumber(v any, oldPos, newPos int) {
 
 // The newest firmware ships next to this plugin as firmware/ninedeck-fw.uf2.
 const latestJigFirmware = "0.9.6"
-const latestM1Firmware = "1.1.0"
+const latestM1Firmware = "1.1.1"
 
 var (
 	modelMu sync.Mutex

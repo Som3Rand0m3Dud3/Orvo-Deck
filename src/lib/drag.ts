@@ -15,6 +15,18 @@ export type DragPayload =
 /** A place things can be dropped: a box (with what it holds) or a multi-action's list. */
 export type DropTarget = { kind: "box"; context: Context; occupied: boolean } | { kind: "parent"; id: string };
 
+/** A dial's box holds two things, its push button and its turn; a drop goes to the one that fits. */
+export type DialTarget = { kind: "dial"; click: Context; turn: Context; clickOccupied: boolean; turnOccupied: boolean; showing: "click" | "turn" };
+
+function resolveDial(payload: DragPayload, dial: DialTarget): DropTarget {
+	const side = (which: "click" | "turn"): DropTarget =>
+		which == "click" ? { kind: "box", context: dial.click, occupied: dial.clickOccupied } : { kind: "box", context: dial.turn, occupied: dial.turnOccupied };
+	if (payload.kind == "instance") return side(payload.source.controller == "Encoder" ? "turn" : "click");
+	const other = dial.showing == "click" ? "turn" : "click";
+	const fits = (which: "click" | "turn") => payload.action.controllers.includes(which == "click" ? "Keypad" : "Encoder");
+	return side(fits(dial.showing) || !fits(other) ? dial.showing : other);
+}
+
 /** What dropping right here would do. */
 export type DropVerdict = "add" | "move" | "swap" | "replace" | "none" | "blocked";
 
@@ -62,8 +74,8 @@ export function setParentRule(id: string, accepts: (payload: DragPayload) => boo
 }
 
 /** Marks an element as a drop target. Use as `use:dropTarget={target}`. */
-export function dropTarget(node: HTMLElement, target: DropTarget | null) {
-	const set = (t: DropTarget | null) => {
+export function dropTarget(node: HTMLElement, target: DropTarget | DialTarget | null) {
+	const set = (t: DropTarget | DialTarget | null) => {
 		if (t) node.dataset.orvoDrop = JSON.stringify(t);
 		else delete node.dataset.orvoDrop;
 	};
@@ -71,7 +83,7 @@ export function dropTarget(node: HTMLElement, target: DropTarget | null) {
 	return { update: set, destroy: () => delete node.dataset.orvoDrop };
 }
 
-function targetAt(x: number, y: number): DropTarget | null {
+function targetAt(x: number, y: number): DropTarget | DialTarget | null {
 	for (const el of document.elementsFromPoint(x, y)) {
 		const host = (el as HTMLElement).closest?.("[data-orvo-drop]") as HTMLElement | null;
 		if (host?.dataset.orvoDrop) {
@@ -109,9 +121,10 @@ export function pressToDrag(event: PointerEvent, make: () => DragPayload | null)
 			drag.set({ payload, x: e.clientX, y: e.clientY, target: null, verdict: "none" });
 		}
 		e.preventDefault();
-		const target = targetAt(e.clientX, e.clientY);
+		const raw = targetAt(e.clientX, e.clientY);
 		drag.update((d) => {
 			if (!d) return d;
+			const target = raw?.kind == "dial" ? resolveDial(d.payload, raw) : raw;
 			const rule = target?.kind == "parent" ? parentRules.get(target.id) : undefined;
 			return { ...d, x: e.clientX, y: e.clientY, target, verdict: verdictFor(d.payload, target, rule) };
 		});

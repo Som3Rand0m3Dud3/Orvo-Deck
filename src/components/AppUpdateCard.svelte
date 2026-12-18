@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Orvo Studio card above the pad firmware card: checks for a new version every 5 minutes.
-	import { appUpdate } from "$lib/orvoUpdate";
+	import { appUpdate, progressText, updateProgress } from "$lib/orvoUpdate";
 	import { invoke } from "@tauri-apps/api/core";
 	import { ask, message } from "$lib/dialog";
 	import { onDestroy, onMount } from "svelte";
@@ -31,6 +31,7 @@
 		if (!tag) return;
 		if (!(await ask(`Update Orvo Studio to ${tag}? It will close, update and open again.`, { title: "Orvo Studio update", kind: "info" }))) return;
 		state = "installing";
+		updateProgress.set(null);
 		try {
 			await invoke("install_release", { tag });
 		} catch (error) {
@@ -86,4 +87,12 @@
 			<button class="shrink-0 px-3 h-9 rounded-lg text-sm font-semibold text-white" style="background: var(--orvo-accent)" on:click={install}>Update</button>
 		{/if}
 	</div>
+	{#if state == "installing"}
+		<!-- download meter -->
+		{@const p = $updateProgress}
+		<div class="mt-2 h-1.5 rounded-full bg-neutral-700 overflow-hidden" role="progressbar" aria-label="Downloading the update" aria-valuemin="0" aria-valuemax="100" aria-valuenow={p?.total ? Math.round((p.done / p.total) * 100) : undefined}>
+			<div class="h-full rounded-full transition-[width] duration-200" style={`width: ${p?.total ? Math.min(100, (p.done / p.total) * 100) : 0}%; background: var(--orvo-accent)`}></div>
+		</div>
+		<p class="mt-1 text-[11px] text-neutral-400 tabular-nums">{p ? (p.total && p.done >= p.total ? "Checking and installing…" : progressText(p)) : "Starting download…"}</p>
+	{/if}
 </div>

@@ -132,10 +132,17 @@ pub async fn install(app: &AppHandle, tag: &str) -> Result<(), anyhow::Error> {
 		return Ok(());
 	};
 
-	let bytes = reqwest::Client::new().get(&url).header("User-Agent", USER_AGENT).send().await?.error_for_status()?.bytes().await?;
 	let file_name = url.rsplit('/').next().unwrap_or("OrvoStudio-setup.exe").to_owned();
 	let installer = std::env::temp_dir().join(file_name);
-	tokio::fs::write(&installer, &bytes).await?;
+	let downloaded = async {
+		let (sha, _) = download_to(&url, &installer, Some(app)).await?;
+		check_digest(&sha, release.installer_digest.as_deref())
+	}
+	.await;
+	if let Err(error) = downloaded {
+		let _ = tokio::fs::remove_file(&installer).await;
+		return Err(error);
+	}
 
 	// Remember to update the pad too once the new version starts.
 	let _ = std::fs::write(crate::shared::config_dir().join("orvo-update-pending"), tag);
@@ -161,6 +168,148 @@ pub async fn install(app: &AppHandle, tag: &str) -> Result<(), anyhow::Error> {
 	Ok(())
 }
 
+/// What the update card shows while a new version comes down.
+#[derive(Clone, Serialize)]
+struct DownloadProgress {
+	done: u64,
+	total: u64,
+	/// bytes per second, averaged over the last moments
+	speed: u64,
+}
+
+const CONNECTIONS: u64 = 8;
+
+/// Downloads `url` into `path` and returns the file's SHA-256 and size. Big files come down
+/// over several connections at once (GitHub's download servers hand out any part of a file on
+/// request), which is several times faster on slow links; if the server won't do parts, or a
+/// part fails, the file is fetched again the plain way. Progress goes to the window as
+/// `orvo_update_progress` events when `app` is given.
+async fn download_to(url: &str, path: &std::path::Path, app: Option<&AppHandle>) -> Result<(String, u64), anyhow::Error> {
+	use sha2::{Digest, Sha256};
+	use std::sync::Arc;
+	use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+	use tauri::Emitter;
+	use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+	let client = reqwest::Client::new();
+	let done = Arc::new(AtomicU64::new(0));
+	let total = Arc::new(AtomicU64::new(0));
+	let finished = Arc::new(AtomicBool::new(false));
+
+	// progress, four times a second
+	let ticker = app.cloned().map(|app| {
+		let (done, total, finished) = (done.clone(), total.clone(), finished.clone());
+		tokio::spawn(async move {
+			let mut last = 0u64;
+			let mut speed = 0f64;
+			loop {
+				tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+				let now = done.load(Ordering::Relaxed);
+				let rate = now.saturating_sub(last) as f64 * 4.0;
+				speed = if speed == 0.0 { rate } else { speed * 0.7 + rate * 0.3 };
+				last = now;
+				let _ = app.emit("orvo_update_progress", DownloadProgress { done: now, total: total.load(Ordering::Relaxed), speed: speed as u64 });
+				if finished.load(Ordering::Relaxed) {
+					break;
+				}
+			}
+		})
+	});
+
+	// Ask for the first byte only: the answer says how big the file is and whether parts work.
+	let size = async {
+		let probe = client.get(url).header("User-Agent", USER_AGENT).header("Range", "bytes=0-0").send().await.ok()?;
+		if probe.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+			return None;
+		}
+		probe.headers().get("content-range")?.to_str().ok()?.rsplit('/').next()?.parse::<u64>().ok()
+	}
+	.await;
+
+	let mut in_parts = false;
+	if let Some(size) = size.filter(|s| *s >= 8 * 1024 * 1024) {
+		total.store(size, Ordering::Relaxed);
+		let result: Result<(), anyhow::Error> = async {
+			tokio::fs::File::create(path).await?.set_len(size).await?;
+			let part = size.div_ceil(CONNECTIONS);
+			let jobs = (0..CONNECTIONS).map(|n| {
+				let (client, done, url, path) = (client.clone(), done.clone(), url.to_owned(), path.to_owned());
+				async move {
+					let start = n * part;
+					let end = ((n + 1) * part).min(size) - 1;
+					if start > end {
+						return Ok(());
+					}
+					let mut response = client.get(&url).header("User-Agent", USER_AGENT).header("Range", format!("bytes={start}-{end}")).send().await?.error_for_status()?;
+					anyhow::ensure!(response.status() == reqwest::StatusCode::PARTIAL_CONTENT, "the server sent the whole file instead of a part");
+					let mut file = tokio::fs::OpenOptions::new().write(true).open(&path).await?;
+					file.seek(std::io::SeekFrom::Start(start)).await?;
+					let mut got = 0u64;
+					while let Some(chunk) = response.chunk().await? {
+						got += chunk.len() as u64;
+						anyhow::ensure!(got <= end - start + 1, "a part came back too long");
+						file.write_all(&chunk).await?;
+						done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+					}
+					anyhow::ensure!(got == end - start + 1, "a part came back short");
+					file.flush().await?;
+					Ok::<(), anyhow::Error>(())
+				}
+			});
+			futures::future::try_join_all(jobs).await?;
+			Ok(())
+		}
+		.await;
+		match result {
+			Ok(()) => in_parts = true,
+			Err(error) => log::warn!("Download in parts failed ({error}); fetching the file in one piece"),
+		}
+	}
+
+	let result: Result<(String, u64), anyhow::Error> = async {
+		if !in_parts {
+			done.store(0, Ordering::Relaxed);
+			let mut response = client.get(url).header("User-Agent", USER_AGENT).send().await?.error_for_status()?;
+			total.store(response.content_length().unwrap_or(0), Ordering::Relaxed);
+			let mut file = tokio::fs::File::create(path).await?;
+			while let Some(chunk) = response.chunk().await? {
+				file.write_all(&chunk).await?;
+				done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+			}
+			file.flush().await?;
+		}
+		// The checksum is taken from the finished file, whichever way it arrived.
+		let mut file = tokio::fs::File::open(path).await?;
+		let mut hasher = Sha256::new();
+		let mut buffer = vec![0u8; 1 << 20];
+		let mut size = 0u64;
+		loop {
+			let n = file.read(&mut buffer).await?;
+			if n == 0 {
+				break;
+			}
+			hasher.update(&buffer[..n]);
+			size += n as u64;
+		}
+		file.sync_all().await.ok();
+		Ok((hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(), size))
+	}
+	.await;
+
+	finished.store(true, Ordering::Relaxed);
+	if let Some(ticker) = ticker {
+		let _ = ticker.await;
+	}
+	result
+}
+
+fn check_digest(got: &str, digest: Option<&str>) -> Result<(), anyhow::Error> {
+	if let Some(expected) = digest.and_then(|d| d.strip_prefix("sha256:")) {
+		anyhow::ensure!(got.eq_ignore_ascii_case(expected), "the download does not match the published checksum");
+	}
+	Ok(())
+}
+
 /// The AppImage file Orvo Studio is running from, if it is one and can be replaced.
 #[cfg(target_os = "linux")]
 fn running_appimage() -> Option<std::path::PathBuf> {
@@ -178,7 +327,7 @@ fn running_appimage() -> Option<std::path::PathBuf> {
 /// its place and name, so shortcuts to it keep working.
 #[cfg(target_os = "linux")]
 async fn install_appimage(app: &AppHandle, url: &str, digest: Option<&str>, current: &std::path::Path, tag: &str) -> Result<(), anyhow::Error> {
-	replace_appimage(url, digest, current).await?;
+	replace_appimage(Some(app), url, digest, current).await?;
 
 	// Remember to update the pad too once the new version starts.
 	let _ = std::fs::write(crate::shared::config_dir().join("orvo-update-pending"), tag);
@@ -216,37 +365,20 @@ fn relaunch_command(current: &std::path::Path) -> std::process::Command {
 /// Downloads the file at `url`, checks it and puts it in the place of `current`. On any
 /// failure `current` is left exactly as it was.
 #[cfg(target_os = "linux")]
-async fn replace_appimage(url: &str, digest: Option<&str>, current: &std::path::Path) -> Result<(), anyhow::Error> {
-	use sha2::{Digest, Sha256};
+async fn replace_appimage(app: Option<&AppHandle>, url: &str, digest: Option<&str>, current: &std::path::Path) -> Result<(), anyhow::Error> {
 	use std::os::unix::fs::PermissionsExt;
-	use tokio::io::AsyncWriteExt;
+	use tokio::io::AsyncReadExt;
 
 	let name = current.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "orvo-studio.AppImage".to_owned());
 	let partial = current.with_file_name(format!(".{name}.update"));
 	let result: Result<(), anyhow::Error> = async {
-		let mut response = reqwest::Client::new().get(url).header("User-Agent", USER_AGENT).send().await?.error_for_status()?;
-		let mut file = tokio::fs::File::create(&partial).await?;
-		let mut hasher = Sha256::new();
-		let mut head: Vec<u8> = Vec::new();
-		let mut size = 0u64;
-		while let Some(chunk) = response.chunk().await? {
-			if head.len() < 4 {
-				head.extend(chunk.iter().take(4 - head.len()));
-			}
-			hasher.update(&chunk);
-			size += chunk.len() as u64;
-			file.write_all(&chunk).await?;
-		}
-		file.flush().await?;
-		file.sync_all().await?;
-		drop(file);
+		let (sha, size) = download_to(url, &partial, app).await?;
+		let mut head = [0u8; 4];
+		tokio::fs::File::open(&partial).await?.read_exact(&mut head).await?;
 
 		// Never swap in something that is not the published program.
 		anyhow::ensure!(size > 1_000_000 && head == [0x7f, b'E', b'L', b'F'], "the download is not an Orvo Studio program file");
-		if let Some(expected) = digest.and_then(|d| d.strip_prefix("sha256:")) {
-			let got = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-			anyhow::ensure!(got.eq_ignore_ascii_case(expected), "the download does not match the published checksum");
-		}
+		check_digest(&sha, digest)?;
 		tokio::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).await?;
 		tokio::fs::rename(&partial, current).await?;
 		Ok(())
@@ -277,16 +409,16 @@ mod linux_tests {
 
 		// a wrong checksum leaves the old file alone and no partial file behind
 		let wrong = format!("sha256:{}", "0".repeat(64));
-		assert!(super::replace_appimage(&url, Some(&wrong), &current).await.is_err());
+		assert!(super::replace_appimage(None, &url, Some(&wrong), &current).await.is_err());
 		assert_eq!(std::fs::read(&current).unwrap(), b"old version");
 		assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a partial download was left behind");
 
 		// a missing file leaves the old file alone too
-		assert!(super::replace_appimage(&format!("{url}.missing"), None, &current).await.is_err());
+		assert!(super::replace_appimage(None, &format!("{url}.missing"), None, &current).await.is_err());
 		assert_eq!(std::fs::read(&current).unwrap(), b"old version");
 
 		// the right one is swapped in and can be run
-		super::replace_appimage(&url, Some(&format!("sha256:{sha}")), &current).await.unwrap();
+		super::replace_appimage(None, &url, Some(&format!("sha256:{sha}")), &current).await.unwrap();
 		let meta = std::fs::metadata(&current).unwrap();
 		assert!(meta.len() > 1_000_000);
 		assert_eq!(meta.permissions().mode() & 0o111, 0o111, "the new file is not runnable");

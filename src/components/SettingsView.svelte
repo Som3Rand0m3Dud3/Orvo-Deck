@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { trayScale } from "$lib/tray";
-	import { appUpdate } from "$lib/orvoUpdate";
+	import { appUpdate, progressText, updateProgress } from "$lib/orvoUpdate";
 	import ClockClockwise from "phosphor-svelte/lib/ClockClockwise";
 	import ClockCounterClockwise from "phosphor-svelte/lib/ClockCounterClockwise";
 	import Gear from "phosphor-svelte/lib/Gear";
@@ -405,6 +405,14 @@
 				<input type="checkbox" checked={testVersions} on:change={(e) => setTestVersions(e.currentTarget.checked)} />
 				Show test versions (builds before 1.0)
 			</label>
+
+			{#if updateState == "installing"}
+				{@const p = $updateProgress}
+				<div class="mt-2 h-1.5 rounded-full bg-neutral-700 overflow-hidden">
+					<div class="h-full rounded-full transition-[width] duration-200" style={`width: ${p?.total ? Math.min(100, (p.done / p.total) * 100) : 0}%; background: var(--orvo-accent)`}></div>
+				</div>
+				<p class="mt-1 text-xs text-neutral-400 tabular-nums">{p ? (p.total && p.done >= p.total ? "Checking and installing…" : progressText(p)) : "Starting download…"}</p>
+			{/if}
 
 			{#if updateState == "error"}
 				<p class="mt-2 text-sm text-red-400">{$t("settings.updates.error")}</p>

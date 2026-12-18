@@ -5,6 +5,8 @@
 	import type { Profile } from "$lib/Profile";
 	import type { CopiedItem } from "$lib/propertyInspector";
 
+	import ArrowsClockwise from "phosphor-svelte/lib/ArrowsClockwise";
+	import HandTap from "phosphor-svelte/lib/HandTap";
 	import Key from "./Key.svelte";
 
 	import { t } from "$lib/i18n";
@@ -15,7 +17,7 @@
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { finishSoundKey, plainAction } from "$lib/soundboard";
-	import { onDrop, type DragPayload, type DropTarget } from "$lib/drag";
+	import { drag, dropTarget, onDrop, type DragPayload, type DropTarget } from "$lib/drag";
 	import { pushUndo } from "$lib/undo";
 
 	export let device: DeviceInfo;
@@ -43,6 +45,7 @@
 			if (old) setSlot(destination, null);
 			const created = await finishSoundKey(await invoke("create_instance", { context: destination, action: plainAction(payload.action) }), payload.action);
 			setSlot(destination, created);
+			showDialSide(destination);
 			if (created) inspectedInstance.set(created.context);
 			const page = profile.id;
 			pushUndo("drop", async () => {
@@ -66,6 +69,7 @@
 		};
 		const wasInspected = $inspectedInstance == contextKey(source);
 		if (!(await swap())) return true;
+		showDialSide(destination);
 		if (wasInspected) inspectedInstance.set(contextKey(destination));
 		const page = profile.id;
 		pushUndo("move", async () => {
@@ -124,6 +128,38 @@
 	$: sliderCount = isNineDeck ? Math.min(device.encoders, isM1 ? 2 : 1) : 0;
 	$: dialCount = isM1 ? Math.max(0, Math.min(2, device.encoders - sliderCount)) : 0;
 	let sliderValues: (number | null)[] = [null, null];
+
+	// Each dial has one box that shows either its push button ("click") or its turning ("turn");
+	// the small button in the box's corner switches between the two.
+	let dialMode: ("click" | "turn")[] = ["click", "click"];
+	$: dialClick = (i: number): Context => ({ device: device.id, profile: profile.id, controller: "Keypad", position: device.rows * device.columns + i });
+	$: dialTurn = (i: number): Context => ({ device: device.id, profile: profile.id, controller: "Encoder", position: sliderCount + i });
+	const sameBox = (a: Context, b: Context) => a.controller == b.controller && a.position == b.position && a.profile == b.profile && a.device == b.device;
+	function dialSideOf(context: Context): [number, "click" | "turn"] | null {
+		for (let i = 0; i < dialCount; i++) {
+			if (sameBox(context, dialClick(i))) return [i, "click"];
+			if (sameBox(context, dialTurn(i))) return [i, "turn"];
+		}
+		return null;
+	}
+	function showDialSide(context: Context) {
+		const side = dialSideOf(context);
+		if (side) dialMode[side[0]] = side[1];
+	}
+	function toggleDial(i: number) {
+		dialMode[i] = dialMode[i] == "click" ? "turn" : "click";
+		// keep the right panel on what the box shows now
+		const context = dialMode[i] == "click" ? dialClick(i) : dialTurn(i);
+		const held = slotAt(context);
+		inspectedInstance.set(held ? held.context : context);
+	}
+	// while something is dragged over a dial box: what dropping would do, and on which side
+	$: dialHover = (i: number): { verdict: string; side: "click" | "turn" } | null => {
+		const target = $drag?.target;
+		if (!$drag || target?.kind != "box") return null;
+		const side = dialSideOf(target.context);
+		return side && side[0] == i ? { verdict: $drag.verdict, side: side[1] } : null;
+	};
 
 	// Slider lock: locked (default) = one slider action on top of every page; each page's own
 	// slider action is kept underneath and comes back when unlocked.
@@ -338,7 +374,7 @@
 						{#if i < sliderCount}
 							<div
 								class="relative flex flex-col items-center justify-center rounded-2xl border border-neutral-600 bg-neutral-800 overflow-hidden"
-								style="height: 256px"
+								style="height: 244px"
 								role="gridcell"
 								aria-label="Slider {i + 1}{sliderValues[i] != null ? `, ${Math.round((sliderValues[i] ?? 0) / 10)}%` : ''}"
 							>
@@ -368,35 +404,60 @@
 								</div>
 							</div>
 						{:else}
-							<div class="rounded-2xl border border-dashed border-neutral-700" style="height: 256px" title="This pad has one slider"></div>
+							<div class="rounded-2xl border border-dashed border-neutral-700" style="height: 244px" title="This pad has one slider"></div>
 						{/if}
 						{#if i < dialCount}
-							<!-- A dial: its push button is a box like a key (any action), and what turning it does
-							     sits beside it in the round slot (volume and other dial actions). -->
-							<div class="relative flex flex-row items-center justify-between h-[120px] px-2 rounded-2xl border border-neutral-600 bg-neutral-800">
-								<div class="grid place-items-center w-[96px] h-[96px]" title="Dial push button: drop any action here">
+							{@const hover = dialHover(i)}
+							<!-- One box per dial. It shows the push button's action or the turn's action; the
+							     corner button switches. A dropped action goes to the side it fits. -->
+							<div
+								class="relative flex items-center justify-center h-[132px] rounded-2xl border border-neutral-600 bg-neutral-800"
+								use:dropTarget={{
+									kind: "dial",
+									click: dialClick(i),
+									turn: dialTurn(i),
+									clickOccupied: !!profile.keys[device.rows * device.columns + i],
+									turnOccupied: !!profile.sliders[sliderCount + i],
+									showing: dialMode[i],
+								}}
+							>
+								<div class:hidden={dialMode[i] != "click"}>
 									<Key
-										context={{ device: device.id, profile: profile.id, controller: "Keypad", position: device.rows * device.columns + i }}
+										context={dialClick(i)}
 										bind:inslot={profile.keys[device.rows * device.columns + i]}
 										{handlePaste}
-										scale={96 / 132}
+										ownDrop={false}
 										label="Dial {i + 1} push button"
 										tabindex={-1}
 									/>
 								</div>
-								<div class="flex flex-col items-center gap-1" title="Turning the dial: drop a dial action here (volume and similar)">
-									<div class="grid place-items-center w-[40px] h-[40px]">
-										<Key
-											context={{ device: device.id, profile: profile.id, controller: "Encoder", position: sliderCount + i }}
-											bind:inslot={profile.sliders[sliderCount + i]}
-											{handlePaste}
-											scale={40 / 132}
-											label="Dial {i + 1} turn"
-											tabindex={-1}
-										/>
-									</div>
-									<span class="text-[11px] text-neutral-400">Turn</span>
+								<div class:hidden={dialMode[i] != "turn"}>
+									<Key
+										context={dialTurn(i)}
+										bind:inslot={profile.sliders[sliderCount + i]}
+										{handlePaste}
+										ownDrop={false}
+										label="Dial {i + 1} turn"
+										tabindex={-1}
+									/>
 								</div>
+								{#if hover && hover.verdict != "none"}
+									<div
+										class="absolute inset-0 rounded-2xl pointer-events-none border-4 flex items-end justify-center pb-1"
+										style={`border-color: ${hover.verdict == "blocked" ? "#f87171" : hover.verdict == "swap" || hover.verdict == "replace" ? "#fb923c" : "var(--orvo-accent)"}; background: rgb(0 0 0 / 0.25)`}
+										aria-hidden="true"
+									>
+										{#if hover.verdict != "blocked"}<span class="text-[11px] font-semibold text-neutral-100">{hover.side == "click" ? "Click" : "Turn"}</span>{/if}
+									</div>
+								{/if}
+								<button
+									class="absolute top-1 right-1 z-10 flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-semibold bg-neutral-900 border border-neutral-600 text-neutral-200 hover:border-blue-500 transition-colors"
+									title={dialMode[i] == "click" ? "Showing what pushing the dial does. Click to show what turning it does." : "Showing what turning the dial does. Click to show what pushing it does."}
+									aria-label="Dial {i + 1}: showing {dialMode[i] == 'click' ? 'push button' : 'turn'}. Switch."
+									on:click|stopPropagation={() => toggleDial(i)}
+								>
+									{#if dialMode[i] == "click"}<HandTap size="13" weight="bold" />Click{:else}<ArrowsClockwise size="13" weight="bold" />Turn{/if}
+								</button>
 							</div>
 						{/if}
 					</div>

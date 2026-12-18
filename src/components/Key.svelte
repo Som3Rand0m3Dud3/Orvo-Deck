@@ -43,6 +43,7 @@
 	export let scale: number = 1;
 	export let isTouchPoint: boolean = false;
 	export let square: boolean = false; // Orvo: show an encoder/slider slot as a square box
+	export let ownDrop: boolean = true; // false: something around this box takes the drops for it
 	let pressed: boolean = false;
 
 	let state: ActionState | undefined;
@@ -277,7 +278,7 @@
 	class="group relative transition-opacity"
 	class:opacity-40={draggingThis}
 	style={`transform: scale(${(112 /* desired inner size */ / size) * scale});`}
-	use:dropTarget={active && context ? { kind: "box", context, occupied: !!slot } : null}
+	use:dropTarget={active && context && ownDrop ? { kind: "box", context, occupied: !!slot } : null}
 >
 	<canvas
 		bind:this={canvas}
