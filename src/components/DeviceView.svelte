@@ -14,53 +14,69 @@
 	import { onDestroy, tick } from "svelte";
 
 	import { invoke } from "@tauri-apps/api/core";
-	import { finishSoundKey, plainAction, type SoundAction } from "$lib/soundboard";
+	import { finishSoundKey, plainAction } from "$lib/soundboard";
+	import { onDrop, type DragPayload, type DropTarget } from "$lib/drag";
+	import { pushUndo } from "$lib/undo";
 
 	export let device: DeviceInfo;
 	export let profile: Profile;
 
 	export let selectedDevice: string;
 
-	function handleDragStart({ dataTransfer }: DragEvent, controller: string, position: number) {
-		if (!dataTransfer) return;
-		dataTransfer.effectAllowed = "move";
-		dataTransfer.setData("controller", controller);
-		dataTransfer.setData("position", position.toString());
+	// Orvo: drops from the drag system (tray actions and boxes being moved). A tray action on a
+	// taken box replaces it; a box dropped on another box swaps them. Ctrl+Z undoes either.
+	const arrayFor = (controller: string) => (controller == "Encoder" ? profile.sliders : controller == "Infobar" ? profile.infobars : profile.keys);
+	const slotAt = (context: Context) => arrayFor(context.controller)[context.position] ?? null;
+	function setSlot(context: Context, instance: ActionInstance | null) {
+		arrayFor(context.controller)[context.position] = instance;
+		profile = profile;
 	}
+	const contextKey = (c: Context, index = 0) => `${c.device}.${c.profile}.${c.controller}.${c.position}.${index}`;
 
-	function handleDragOver(event: DragEvent) {
-		event.preventDefault();
-		if (!event.dataTransfer) return;
-		if (event.dataTransfer.types.includes("action")) event.dataTransfer.dropEffect = "copy";
-		else if (event.dataTransfer.types.includes("controller")) event.dataTransfer.dropEffect = "move";
-	}
-
-	async function handleDrop({ dataTransfer }: DragEvent, controller: string, position: number) {
-		let context = { device: device.id, profile: profile.id, controller, position };
-		let array = controller == "Encoder" ? profile.sliders : controller == "Infobar" ? profile.infobars : profile.keys;
-		if (dataTransfer?.getData("action")) {
-			let action: SoundAction = JSON.parse(dataTransfer?.getData("action"));
-			if (array[position]) {
-				return;
-			}
-			array[position] = await finishSoundKey(await invoke("create_instance", { context, action: plainAction(action) }), action);
-			profile = profile;
-		} else if (dataTransfer?.getData("controller")) {
-			let oldController = dataTransfer?.getData("controller");
-			let oldArray = oldController == "Encoder" ? profile.sliders : oldController == "Infobar" ? profile.infobars : profile.keys;
-			let oldPosition = parseInt(dataTransfer?.getData("position"));
-			let response: ActionInstance = await invoke("move_instance", {
-				source: { device: device.id, profile: profile.id, controller: oldController, position: oldPosition },
-				destination: context,
-				retain: false,
+	async function dropOnBox(payload: DragPayload, target: DropTarget): Promise<boolean> {
+		if (target.kind != "box" || target.context.device != device.id || target.context.profile != profile.id) return false;
+		const destination = target.context;
+		if (payload.kind == "action") {
+			if (!payload.action.controllers.includes(destination.controller)) return true;
+			const old = slotAt(destination);
+			const stash: string | null = old ? await invoke("orvo_stash_instance", { context: destination }) : null;
+			if (old) setSlot(destination, null);
+			const created = await finishSoundKey(await invoke("create_instance", { context: destination, action: plainAction(payload.action) }), payload.action);
+			setSlot(destination, created);
+			if (created) inspectedInstance.set(created.context);
+			const page = profile.id;
+			pushUndo("drop", async () => {
+				if (profile.id != page) return;
+				const now = slotAt(destination);
+				if (now) await invoke("remove_instance", { context: now.context });
+				setSlot(destination, null);
+				if (stash) setSlot(destination, await invoke("orvo_unstash_instance", { stash }));
+				inspectedInstance.set(destination);
+				await reloadProfile();
 			});
-			if (response) {
-				array[position] = response;
-				oldArray[oldPosition] = null;
-				profile = profile;
-			}
+			return true;
 		}
+		const source = payload.source;
+		const swap = async () => {
+			const result: [ActionInstance | null, ActionInstance | null] | null = await invoke("swap_instances", { a: source, b: destination });
+			if (!result) return false;
+			setSlot(source, result[0]);
+			setSlot(destination, result[1]);
+			return true;
+		};
+		const wasInspected = $inspectedInstance == contextKey(source);
+		if (!(await swap())) return true;
+		if (wasInspected) inspectedInstance.set(contextKey(destination));
+		const page = profile.id;
+		pushUndo("move", async () => {
+			if (profile.id != page) return;
+			await swap();
+			await reloadProfile();
+		});
+		return true;
 	}
+	const stopDrops = onDrop(dropOnBox);
+	onDestroy(stopDrops);
 
 	async function handlePaste(item: CopiedItem, destination: Context) {
 		let array = destination.controller == "Encoder" ? profile.sliders : destination.controller == "Infobar" ? profile.infobars : profile.keys;
@@ -165,8 +181,10 @@
 		$profileManager?.setProfile(pages[(pageIndex + step + pages.length) % pages.length]);
 	}
 
-	$: overflowsX = Math.max(device.columns, device.encoders, device.touchpoints) > 8;
-	$: overflowsY = device.rows + Math.min(device.encoders, 1) + Math.min(device.touchpoints, 1) > 4;
+	// The M1's two touchpoints are its dial push buttons: drawn under the sliders, not as a row.
+	$: touchRow = isNineDeck ? 0 : device.touchpoints;
+	$: overflowsX = Math.max(device.columns, device.encoders, touchRow) > 8;
+	$: overflowsY = device.rows + Math.min(device.encoders, 1) + Math.min(touchRow, 1) > 4;
 
 	// Grid navigation: track focused cell and compute row lengths for arrow key movement.
 	let focusedRow = 0;
@@ -175,7 +193,7 @@
 	$: gridRowLengths = [
 		...Array(device.rows).fill(device.columns),
 		...(device.encoders > 0 ? [device.encoders] : []),
-		...(device.touchpoints > 0 || device.infobars > 0 ? [device.touchpoints + device.infobars] : []),
+		...(touchRow > 0 || device.infobars > 0 ? [touchRow + device.infobars] : []),
 	];
 	$: encoderRowIndex = device.rows;
 	$: touchpointRowIndex = device.rows + (device.encoders > 0 ? 1 : 0);
@@ -186,7 +204,7 @@
 	let availableWidth = 0;
 	$: naturalWidth = 40 + device.columns * 132 + (isNineDeck ? 24 + 308 : 0);
 	$: naturalHeight =
-		52 + 40 + (isNineDeck ? Math.max(device.rows * 132, 396) : device.rows * 132 + (device.encoders > 0 ? 132 : 0) + (pages.length > 0 ? 68 : 0)) + (device.touchpoints > 0 ? 132 : 0);
+		52 + 40 + (isNineDeck ? Math.max(device.rows * 132, 396) : device.rows * 132 + (device.encoders > 0 ? 132 : 0) + (pages.length > 0 ? 68 : 0)) + (touchRow > 0 ? 132 : 0);
 	$: padZoom =
 		availableHeight > 0 && availableWidth > 0 && !overflowsX && !overflowsY
 			? Math.max(0.5, Math.min(1, (availableHeight - 40) / naturalHeight, (availableWidth - 56) / naturalWidth))
@@ -295,9 +313,6 @@
 						<Key
 							context={{ device: device.id, profile: profile.id, controller: "Keypad", position: r * device.columns + c }}
 							bind:inslot={profile.keys[r * device.columns + c]}
-							on:dragover={handleDragOver}
-							on:drop={(event) => handleDrop(event, "Keypad", r * device.columns + c)}
-							on:dragstart={(event) => handleDragStart(event, "Keypad", r * device.columns + c)}
 							{handlePaste}
 							size={device.id.startsWith("sd-") && device.rows == 4 && device.columns == 8 ? 192 : 144}
 							label="{$t('device_view.key')} {String.fromCharCode(65 + r)}{c + 1}"
@@ -345,9 +360,6 @@
 									<Key
 										context={{ device: device.id, profile: profile.id, controller: "Encoder", position: i }}
 										bind:inslot={profile.sliders[i]}
-										on:dragover={handleDragOver}
-										on:drop={(event) => handleDrop(event, "Encoder", i)}
-										on:dragstart={(event) => handleDragStart(event, "Encoder", i)}
 										{handlePaste}
 										square={true}
 										label="Slider {i + 1}"
@@ -359,24 +371,32 @@
 							<div class="rounded-2xl border border-dashed border-neutral-700" style="height: 256px" title="This pad has one slider"></div>
 						{/if}
 						{#if i < dialCount}
-							<div
-								class="relative flex flex-col items-center justify-center rounded-2xl border border-neutral-600 bg-neutral-800"
-								style="height: 120px"
-								role="gridcell"
-								aria-label="Dial {i + 1}"
-								title="Dial {i + 1}: drop a dial action here (turn left, turn right and push)"
-							>
-								<Key
-									context={{ device: device.id, profile: profile.id, controller: "Encoder", position: sliderCount + i }}
-									bind:inslot={profile.sliders[sliderCount + i]}
-									on:dragover={handleDragOver}
-									on:drop={(event) => handleDrop(event, "Encoder", sliderCount + i)}
-									on:dragstart={(event) => handleDragStart(event, "Encoder", sliderCount + i)}
-									{handlePaste}
-									square={true}
-									label="Dial {i + 1}"
-									tabindex={-1}
-								/>
+							<!-- A dial: its push button is a box like a key (any action), and what turning it does
+							     sits beside it in the round slot (volume and other dial actions). -->
+							<div class="relative flex flex-row items-center justify-between h-[120px] px-2 rounded-2xl border border-neutral-600 bg-neutral-800">
+								<div class="grid place-items-center w-[96px] h-[96px]" title="Dial push button: drop any action here">
+									<Key
+										context={{ device: device.id, profile: profile.id, controller: "Keypad", position: device.rows * device.columns + i }}
+										bind:inslot={profile.keys[device.rows * device.columns + i]}
+										{handlePaste}
+										scale={96 / 132}
+										label="Dial {i + 1} push button"
+										tabindex={-1}
+									/>
+								</div>
+								<div class="flex flex-col items-center gap-1" title="Turning the dial: drop a dial action here (volume and similar)">
+									<div class="grid place-items-center w-[40px] h-[40px]">
+										<Key
+											context={{ device: device.id, profile: profile.id, controller: "Encoder", position: sliderCount + i }}
+											bind:inslot={profile.sliders[sliderCount + i]}
+											{handlePaste}
+											scale={40 / 132}
+											label="Dial {i + 1} turn"
+											tabindex={-1}
+										/>
+									</div>
+									<span class="text-[11px] text-neutral-400">Turn</span>
+								</div>
 							</div>
 						{/if}
 					</div>
@@ -391,9 +411,6 @@
 				<Key
 					context={{ device: device.id, profile: profile.id, controller: "Encoder", position: i }}
 					bind:inslot={profile.sliders[i]}
-					on:dragover={handleDragOver}
-					on:drop={(event) => handleDrop(event, "Encoder", i)}
-					on:dragstart={(event) => handleDragStart(event, "Encoder", i)}
 					{handlePaste}
 					size={device.id.startsWith("sd-") && device.rows == 4 && device.columns == 8 ? 192 : 144}
 					label="{$t('device_view.encoder')} {i + 1}"
@@ -404,7 +421,7 @@
 		{/if}
 
 		<div class="flex flex-row items-center" role="row">
-			{#each { length: device.touchpoints } as _, i}
+			{#each { length: touchRow } as _, i}
 				<!-- On the Stream Deck Neo, the infobar display sits physically between the two touchpoints. -->
 				{#if device.infobars > 0 && i === 1}
 					{#each { length: device.infobars } as _, j}
@@ -412,9 +429,6 @@
 							<Key
 								context={{ device: device.id, profile: profile.id, controller: "Infobar", position: j }}
 								bind:inslot={profile.infobars[j]}
-								on:dragover={handleDragOver}
-								on:drop={(event) => handleDrop(event, "Infobar", j)}
-								on:dragstart={(event) => handleDragStart(event, "Infobar", j)}
 								{handlePaste}
 								size={device.id.startsWith("sd-") && device.rows == 4 && device.columns == 8 ? 192 : 144}
 								width={248}
@@ -426,9 +440,6 @@
 				<Key
 					context={{ device: device.id, profile: profile.id, controller: "Keypad", position: device.rows * device.columns + i }}
 					bind:inslot={profile.keys[device.rows * device.columns + i]}
-					on:dragover={handleDragOver}
-					on:drop={(event) => handleDrop(event, "Keypad", device.rows * device.columns + i)}
-					on:dragstart={(event) => handleDragStart(event, "Keypad", device.rows * device.columns + i)}
 					{handlePaste}
 					size={device.id.startsWith("sd-") && device.rows == 4 && device.columns == 8 ? 192 : 144}
 					isTouchPoint

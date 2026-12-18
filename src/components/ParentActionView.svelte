@@ -10,7 +10,8 @@
 	import { copiedItem, inspectedInstance, inspectedParentAction } from "$lib/propertyInspector";
 
 	import { invoke } from "@tauri-apps/api/core";
-	import { onMount, tick } from "svelte";
+	import { onDestroy, onMount, tick } from "svelte";
+	import { dropTarget, onDrop, setParentRule } from "$lib/drag";
 
 	export let profile: Profile;
 
@@ -29,27 +30,30 @@
 	let parentSettings: any;
 	$: parentSettings = profile.keys[$inspectedParentAction!.position]!.settings;
 
-	function handleDragOver(event: DragEvent) {
-		event.preventDefault();
-		if (event.dataTransfer?.types.includes("action")) event.dataTransfer.dropEffect = "copy";
-	}
-
-	async function addAction(action: Action) {
-		if (
+	const fitsParent = (action: Action) =>
+		!(
 			(parentUuid == "opendeck.multiaction" && !action.supported_in_multi_actions) ||
 			(parentUuid == "opendeck.toggleaction" && (action.uuid == "opendeck.multiaction" || action.uuid == "opendeck.toggleaction"))
-		) {
+		);
+
+	// Tray actions dragged onto the list below are added to it.
+	const stopRule = setParentRule("parent-action", (payload) => payload.kind == "action" && fitsParent(payload.action));
+	const stopDrops = onDrop(async (payload, target) => {
+		if (target.kind != "parent" || target.id != "parent-action" || payload.kind != "action") return false;
+		await addAction(payload.action);
+		return true;
+	});
+	onDestroy(() => {
+		stopRule();
+		stopDrops();
+	});
+
+	async function addAction(action: Action) {
+		if (!fitsParent(action)) {
 			return;
 		}
 		let response: ActionInstance | null = await invoke("create_instance", { context: $inspectedParentAction, action });
 		if (response) profile.keys[$inspectedParentAction!.position] = response;
-	}
-
-	async function handleDrop({ dataTransfer }: DragEvent) {
-		if (dataTransfer?.getData("action")) {
-			let action = JSON.parse(dataTransfer?.getData("action"));
-			await addAction(action);
-		}
 	}
 
 	async function handlePaste() {
@@ -197,8 +201,7 @@
 	<!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions -->
 	<div
 		class="flex flex-row items-center mx-4 mt-2 mb-4 p-3 bg-neutral-700 hover:bg-neutral-600 transition-colors border border-dashed border-neutral-600 rounded-lg focus-within:outline-solid focus-within:outline-offset-2 focus-within:outline-blue-500"
-		on:dragover={handleDragOver}
-		on:drop={handleDrop}
+		use:dropTarget={{ kind: "parent", id: "parent-action" }}
 		on:click={() => ($inspectedInstance = null)}
 		on:focus={() => ($inspectedInstance = null)}
 		on:keydown={(e) => {

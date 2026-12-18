@@ -36,7 +36,7 @@ static void drain(void) {
         if (calStep >= 0) { if (i == 0 && p) cal_confirm(); continue; }
         if (i < IN_DIAL1) out("K%d %d\n", i + 1, p ? 1 : 0); else out("DP%d %d\n", i - IN_DIAL1 + 1, p ? 1 : 0);
         if (idle) continue;
-        if (i < N_KEYS) push_box(i); else if (i < IN_DIAL1) push_pagekey(i - IN_PAGE_L); else show_popup(i - IN_DIAL1, sim_ms); }
+        if (i < N_KEYS) push_box(i); else if (i < IN_DIAL1) push_pagekey(i - IN_PAGE_L); else push_box(N_KEYS + i - IN_DIAL1); }
 }
 static void turn(int n, int clicks) {            // one click = 4 quadrature edges
     static const uint8_t seq[4] = {3, 1, 0, 2};  // A leads
@@ -59,17 +59,17 @@ int main(void) {
     static uint8_t big[BOX * BOX * 2 + 32]; int bh = snprintf((char *)big, 32, "I1 %d %d\n", BOX, BOX); memcpy(big + bh, raw, sizeof raw); feed(big, bh + sizeof raw);
     uint8_t packed[BOX * BOX / 200 * 3 + 6]; int pn = 0, left = BOX * BOX; while (left) { int r = left > 200 ? 200 : left; packed[pn++] = (uint8_t)r; packed[pn++] = 0x1F; packed[pn++] = 0xF8; left -= r; }
     static uint8_t msg[256]; int hn = snprintf((char *)msg, sizeof msg, "Z5 %d %d %d\n", BOX, BOX, pn); memcpy(msg + hn, packed, pn); feed(msg, hn + pn);
-    line("L12 Mute"); line("P Streaming page"); line("N1 Speakers"); line("Y1 1"); line("Y2 2"); line("G2 700"); line("M1 Volume"); line("M2 Scrub");
+    line("L12 Mute"); line("P Streaming page"); line("N1 Speakers"); line("Y1 1"); line("Y2 2"); line("G2 700"); line("M1 Volume"); line("M2 "); line("L13 Mute"); line("L14 Play");
     for (int t = 0; t < 400; t++) { sim_ms += 3; read_sliders(sim_ms); }
     line("F");
     key(3, true); drain(); key(IN_PAGE_R, true); drain();
-    dump("main.ppm");                                   // bars only: the dials have no boxes any more
+    dump("main.ppm");                                   // bars, and a box under each for the dial push buttons
     turn(0, 3); turn(1, -2);
     printf("dial pending %d %d (want 3 -2)\n", dialPending[0], dialPending[1]);
     dialPos[0] += dialPending[0]; dialPos[1] += dialPending[1]; dialPending[0] = dialPending[1] = 0;
-    show_popup(1, sim_ms); dump("pop_turn.ppm");        // dial 2 "Scrub": no level, the dot goes round
+    show_popup(1, sim_ms); dump("pop_turn.ppm");        // dial 2, nothing named: no level, the dot goes round
     line("Q1 640"); show_popup(0, sim_ms); dump("pop_level.ppm");   // dial 1 "Volume" at 64 %
-    key(IN_DIAL1, true); drain(); dump("pop_pushed.ppm");
+    key(IN_DIAL1, true); drain(); dump("dial_pushed.ppm");
     line("M1 Master volume"); dump("pop_long_name.ppm");
     key(3, false); key(IN_PAGE_R, false); key(IN_DIAL1, false); drain();
     printf("card showing for dial %d (want 0)\n", popDial);

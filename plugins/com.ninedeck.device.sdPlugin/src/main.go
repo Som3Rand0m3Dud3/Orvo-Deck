@@ -34,9 +34,13 @@ import (
 const (
 	namespace = "nd"
 	maxKeys   = 12 // grid keys on the biggest pad (M1)
-	maxInputs = maxKeys + 2
+	maxBoxes  = maxKeys + 2 // pictures a pad shows: the keys, then the M1's two dial push buttons
+	maxInputs = maxBoxes + 2
 	labelMax  = 11
 )
+
+// boxes is how many pictures the pad shows: the grid keys, then the dial push buttons.
+func (p *pad) boxes() int { return p.keys + p.dialBox }
 
 // pad key number -> position in the app's grid. The grid keys come first (1..9 on the jig,
 // 1..12 on the M1); the two after them are the page keys, handled here (they flip pages), so -1.
@@ -60,6 +64,7 @@ type pad struct {
 	cols    int
 	sliders int
 	dials   int
+	dialBox int       // dials whose push button has its own box on the screen (M1 firmware 1.1+)
 	dialSet [2]string // dial names the pad shows now
 	pmu     sync.Mutex
 	pending map[int][]byte // box index -> RGB565 picture (nil = empty), waiting to be sent
@@ -68,7 +73,7 @@ type pad struct {
 	page    string    // page (profile id) the pad shows now
 	flipped time.Time // when the pad's own page keys last changed page
 	flipHit bool      // that page change was drawn from the saved pictures
-	shown   [maxKeys][]byte // what each box shows now (to skip resending the same picture)
+	shown   [maxBoxes][]byte // what each box shows now (to skip resending the same picture)
 	smu     sync.Mutex // one sender at a time (pad keys and app updates)
 	labels  [maxInputs]string
 	sent    [maxInputs]bool
@@ -346,6 +351,9 @@ func tryOpen(portName, serialNo string) {
 	}
 	p := &pad{id: namespace + "-" + serialNo, port: portName, sp: sp, fw: fw, box: box, pending: map[int][]byte{},
 		m1: m1, keys: nRows * nCols, rows: nRows, cols: nCols, sliders: nSliders, dials: nDials}
+	if m1 && !newer("1.1.0", fw) {
+		p.dialBox = nDials
+	}
 	modelMu.Lock()
 	isM1[p.id] = m1
 	modelMu.Unlock()
@@ -388,6 +396,8 @@ func tryOpen(portName, serialNo string) {
 		"event": "registerDevice",
 		"payload": map[string]any{
 			"id": p.id, "name": padName(m1), "rows": p.rows, "columns": p.cols, "encoders": sliderCount(p) + p.dials, "type": 0,
+			// the M1's dial push buttons are keys of their own, after the grid (any button action fits)
+			"touchpoints": map[bool]int{true: p.dials, false: 0}[m1],
 		},
 	})
 	log.Println("registered", p.id, "on", portName, "firmware", fw)
@@ -428,11 +438,12 @@ func reader(p *pad, rd *bufio.Reader) {
 			parts := strings.Fields(line[2:])
 			if len(parts) == 2 {
 				if d, _ := strconv.Atoi(parts[0]); d >= 1 && d <= p.dials {
-					ev := "encoderUp"
+					ev := "keyUp"
 					if parts[1] == "1" {
-						ev = "encoderDown"
+						ev = "keyDown"
 					}
-					send(map[string]any{"event": ev, "payload": map[string]any{"device": p.id, "position": sliderCount(p) + d - 1}})
+					// the push button is the key after the grid ones (the app shows it under the slider)
+					send(map[string]any{"event": ev, "payload": map[string]any{"device": p.id, "position": p.keys + d - 1}})
 				}
 			}
 			continue
@@ -644,8 +655,8 @@ func sendDialNames(p *pad) {
 		if name == "" && prof != nil && pos < len(prof.Sliders) {
 			name = labelFor(prof.Sliders[pos])
 		}
-		if name == "" {
-			name = fmt.Sprintf("Dial %d", d+1)
+		if name == "" && p.dialBox == 0 {
+			name = fmt.Sprintf("Dial %d", d+1) // older firmware has no other way to tell the dials apart
 		}
 		if len(name) > 15 {
 			name = strings.TrimSpace(name[:15])
@@ -716,7 +727,7 @@ func flipPage(p *pad, step int) {
 			p.write(fmt.Sprintf("A %d", step)) // slide the new page in from the side of the key pressed
 		}
 		if ok {
-			for pos := 0; pos < p.keys; pos++ {
+			for pos := 0; pos < p.boxes(); pos++ {
 				sendBox(p, pos, cached[pos])
 			}
 		}
@@ -750,7 +761,7 @@ func catchUp(p *pad, page string) {
 		return
 	}
 	changed := false
-	for pos := 0; pos < p.keys; pos++ {
+	for pos := 0; pos < p.boxes(); pos++ {
 		if sendBox(p, pos, cached[pos]) {
 			changed = true
 		}
@@ -820,10 +831,10 @@ func applySettings(p *pad) {
 
 var (
 	cacheMu sync.Mutex
-	cache   = map[string]map[string][maxKeys][]byte{} // device -> page -> box pictures (pad format)
+	cache   = map[string]map[string][maxBoxes][]byte{} // device -> page -> box pictures (pad format)
 )
 
-func pageCache(device, page string) ([maxKeys][]byte, bool) {
+func pageCache(device, page string) ([maxBoxes][]byte, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	c, ok := cache[device][page]
@@ -834,7 +845,7 @@ func setCacheBox(device, page string, pos int, pix []byte) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	if cache[device] == nil {
-		cache[device] = map[string][maxKeys][]byte{}
+		cache[device] = map[string][maxBoxes][]byte{}
 	}
 	c := cache[device][page]
 	c[pos] = pix
@@ -846,15 +857,15 @@ func storePage(device, page string, images []*string) {
 	if p == nil || p.box == 0 {
 		return
 	}
-	var c [maxKeys][]byte
-	for i := 0; i < p.keys && i < len(images); i++ {
+	var c [maxBoxes][]byte
+	for i := 0; i < p.boxes() && i < len(images); i++ {
 		if images[i] != nil && *images[i] != "" {
 			c[i] = toRGB565(*images[i], p.box)
 		}
 	}
 	cacheMu.Lock()
 	if cache[device] == nil {
-		cache[device] = map[string][maxKeys][]byte{}
+		cache[device] = map[string][maxBoxes][]byte{}
 	}
 	cache[device][page] = c
 	cacheMu.Unlock()
@@ -1042,7 +1053,7 @@ func renumber(v any, oldPos, newPos int) {
 
 // The newest firmware ships next to this plugin as firmware/ninedeck-fw.uf2.
 const latestJigFirmware = "0.9.6"
-const latestM1Firmware = "1.0.2"
+const latestM1Firmware = "1.1.0"
 
 var (
 	modelMu sync.Mutex
@@ -1270,7 +1281,7 @@ func padByID(device string) *pad {
 // later together with any other boxes that change at the same time, so a page change shows at once.
 func queuePicture(device, profile string, pos int, dataURL string) {
 	p := padByID(device)
-	if p == nil || p.box == 0 || pos < 0 || pos >= p.keys {
+	if p == nil || p.box == 0 || pos < 0 || pos >= p.boxes() {
 		if p != nil && p.box == 0 {
 			kickLabels()
 		}
@@ -1313,7 +1324,7 @@ func flushPictures(p *pad) {
 		return
 	}
 	changed := false
-	for pos := 0; pos < p.keys; pos++ {
+	for pos := 0; pos < p.boxes(); pos++ {
 		if pix, ok := pending[pos]; ok && sendBox(p, pos, pix) {
 			changed = true
 		}

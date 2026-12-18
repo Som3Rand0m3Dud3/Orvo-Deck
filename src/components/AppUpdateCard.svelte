@@ -47,7 +47,30 @@
 		} catch {}
 		check();
 		timer = setInterval(check, 5 * 60 * 1000);
+		offerInstall();
 	});
+
+	// Linux AppImage run from Downloads (or anywhere else): offer to install it properly once.
+	async function offerInstall() {
+		let offer: { from: string; to: string } | null = null;
+		try {
+			offer = await invoke("orvo_install_offer");
+		} catch {}
+		if (!offer) return;
+		const yes = await ask(
+			`Install Orvo Studio on this computer?\n\nIt moves to ${offer.to} and gets its own entry in your app menu, so you can open it and add it to your favourites like any other app. Updates keep working in place.\n\n"Not now" won't ask again; Settings has the same button.`,
+			{ title: "Install Orvo Studio", kind: "info", okLabel: "Install", cancelLabel: "Not now" },
+		);
+		if (!yes) {
+			invoke("orvo_install_dismiss").catch(() => {});
+			return;
+		}
+		try {
+			await invoke("orvo_install_appimage");
+		} catch (error) {
+			await message(String(error), { title: "Install Orvo Studio", kind: "error" });
+		}
+	}
 	onDestroy(() => clearInterval(timer));
 </script>
 

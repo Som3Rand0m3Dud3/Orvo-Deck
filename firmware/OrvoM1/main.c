@@ -7,9 +7,10 @@
 //                   "D<n> <steps>"        dial n (1..2) turned; steps is signed, one per click, clockwise is +
 //                   "DP<n> 1" / "DP<n> 0" dial n pushed / released
 //                   "S<n> <0-1000>"       slider n (1..2) position (only when it moves)
-//   PC -> device :  "?"                   -> "ORVOM1 <version> KEYS 14 BOX 52 COLS 3 ROWS 4 DIALS 2 SLIDERS 2"
+//   PC -> device :  "?"                   -> "ORVOM1 <version> KEYS 14 BOX 52 COLS 3 ROWS 4 DIALS 2 SLIDERS 2 DIALBOXES 2"
 //                   "h"                   heartbeat (the pad shows the idle logo when these stop)
-//                   "I<n> <w> <h>" + w*h*2 bytes (RGB565, little endian) -> picture for box n (1..12)
+//                   "I<n> <w> <h>" + w*h*2 bytes (RGB565, little endian) -> picture for box n (1..14:
+//                                         1..12 the keys, 13 / 14 the push buttons of dial 1 / 2)
 //                   "Z<n> <w> <h> <len>" + len bytes -> same, packed as runs of [count][low][high]
 //                   "E<n>"                box n is empty
 //                   "L<n> <text>"         text label for box n, drawn as a picture
@@ -23,7 +24,7 @@
 //                   "T<s> 0" / "T<s> 1"   slider s is linear (B) / audio-taper (A)
 //                   "R<s> 0" / "R<s> 1"   slider s direction normal / flipped
 //                   "C<s>"                calibrate slider s at 5 points (key 1 confirms each)
-//                   "M<d> <text>"         name of what dial d controls (shown while the dial is used)
+//                   "M<d> <text>"         name of what dial d's turn controls (shown while it is turned; may be empty)
 //                   "Q<d> <0-1000>" / "Q<d> -1"  what dial d is set to now, if it is a level / not a level
 //                   "J<d> 0" / "J<d> 1"   dial d direction normal / flipped
 //                   "O 0" / "O 1"         screen normal / turned 180 degrees
@@ -53,10 +54,11 @@
 #include "fonts.h"
 #include "logo.h"
 
-#define FW_VERSION "1.0.2"
+#define FW_VERSION "1.1.0"
 
 // ---- pins (from the board netlist) ----
 #define N_KEYS 12
+#define N_BOXES 14                                     // the keys, then a box per dial push button
 #define N_INPUTS 16                                    // 12 keys, 2 page keys, 2 dial pushes
 static const uint8_t IN_PIN[N_INPUTS] = {0, 1, 2, 3, 4, 5, 25, 7, 8, 9, 10, 11, 12, 13, 16, 19};
 #define IN_PAGE_L 12
@@ -89,7 +91,8 @@ static const uint8_t SLIDER_ADC[2] = {4, 6};
 #define PKH 40
 #define NAME_Y (GY + PKH + 5)                          // page name line
 #define BAR_Y 68
-#define BAR_H (SH - BAR_Y - GY)                        // 165: the bars run to the bottom of the screen
+#define DIALBOX_Y (SH - GY - BOX)                      // 181: a box per dial push button under each bar
+#define BAR_H (DIALBOX_Y - GAP - BAR_Y)                // 107: the bars end above the dial boxes
 
 #define C_BG 0x0841
 #define C_KEY 0x18E3
@@ -100,8 +103,8 @@ static const uint8_t SLIDER_ADC[2] = {4, 6};
 #define C_ORANGE 0xFC47
 
 static uint16_t frame[SW * SH];
-static uint16_t boxes[N_KEYS][BOX * BOX];
-static bool hasPicture[N_KEYS];
+static uint16_t boxes[N_BOXES][BOX * BOX];
+static bool hasPicture[N_BOXES];
 static uint16_t oldGrid[GRID_W * SH];
 static uint8_t colBuf[SH * 2];
 static char pageName[40] = "";
@@ -459,11 +462,13 @@ static int slider_value(int k, float raw) {
 static bool demo = false;
 static uint32_t lastHost = 0;
 static int dialPos[2];
-static char dialName[2][16] = {"Dial 1", "Dial 2"};
+static char dialName[2][16] = {"", ""};
 
-static int box_x(int i) { return GX + (i % 3) * (BOX + GAP); }
-static int box_y(int i) { return GY + (i / 3) * (BOX + GAP); }
 static int col_x(int k) { return PX + k * (PKW + GAP); }
+static int box_x(int i) { return i < N_KEYS ? GX + (i % 3) * (BOX + GAP) : col_x(i - N_KEYS) + (PKW - BOX) / 2; }
+static int box_y(int i) { return i < N_KEYS ? GY + (i / 3) * (BOX + GAP) : DIALBOX_Y; }
+// box i is held down: a key, or (boxes 13 / 14) a dial pushed in
+static bool box_pressed(int i) { return i < N_KEYS ? state[i] : state[IN_DIAL1 + i - N_KEYS]; }
 
 static void compose_box(int i) {
     int x0 = box_x(i), y0 = box_y(i);
@@ -477,13 +482,13 @@ static void compose_box(int i) {
         }
     if (!hasPicture[i]) {
         draw_rrect(x0, y0, BOX, BOX, RADIUS, C_EDGE);
-        if (demo) {
+        if (demo && i < N_KEYS) {
             char t[4];
             snprintf(t, sizeof t, "%d", i + 1);
             text_centre(x0 + BOX / 2, y0 + 10, t, C_DIM, 1, 2);
         }
     }
-    if (state[i]) {
+    if (box_pressed(i)) {
         draw_rrect(x0, y0, BOX, BOX, RADIUS, C_ACCENT);
         draw_rrect(x0 + 1, y0 + 1, BOX - 2, BOX - 2, RADIUS - 1, C_ACCENT);
     }
@@ -555,8 +560,8 @@ static void compose_bar(int k) {
 }
 
 // ---------- dial pop-up ----------
-// The dials have no place of their own on the screen. While one is turned or pushed, a card
-// covers the two bars for a moment and shows what the dial controls.
+// Turning a dial shows a card over the two bars for a moment: what the dial's turn controls and
+// where it is. The dials' push buttons have their own boxes under the bars, like keys.
 #define POP_MS 1200
 static int popDial = -1;                               // dial whose card is showing, -1 = none
 static uint32_t popUntil = 0;
@@ -564,21 +569,19 @@ static int dialValue[2] = {-1, -1};                    // 0..1000 when the dial 
 
 static void compose_popup(void) {
     int k = popDial, x = PX, y = BAR_Y, w = PW, h = BAR_H;
-    bool p = state[IN_DIAL1 + k];
-    uint16_t hot = p ? C_ORANGE : C_ACCENT;
+    uint16_t hot = C_ACCENT;
     fill_rect(x, y, w, h, C_BG);
     fill_rrect(x, y, w, h, RADIUS, C_KEY);
     draw_rrect(x, y, w, h, RADIUS, hot);
     draw_rrect(x + 1, y + 1, w - 2, h - 2, RADIUS - 1, hot);
-    int cx = x + w / 2;
+    int cx = x + w / 2, r = 34, cy = y + h / 2;
     char t[24];
-    snprintf(t, sizeof t, "DIAL %d", k + 1);
-    text_centre(cx, y + 9, t, C_DIM, 0, 1);
-    snprintf(t, sizeof t, "%.15s", dialName[k]);
-    int big = text_w(t, 1, 2) <= w - 12;               // short names are drawn large
-    text_centre(cx, y + (big ? 24 : 32), t, C_TEXT, 1, big ? 2 : 1);
-
-    int cy = y + 110, r = 38;
+    if (dialName[k][0]) {                              // a name only when the turn does something
+        snprintf(t, sizeof t, "%.15s", dialName[k]);
+        int big = text_w(t, 1, 1) <= w - 12;
+        text_centre(cx, y + 6, t, C_TEXT, big ? 1 : 0, 1);
+        cy = y + 26 + r;
+    }
     for (int i = 0; i < 2; i++) draw_ring(cx, cy, r - 2 * i, C_EDGE);
     float a;
     if (dialValue[k] >= 0) {                           // a level: the dot sweeps 270 degrees, bottom left to bottom right
@@ -597,7 +600,6 @@ static void compose_popup(void) {
         fill_circle(cx, cy, 3, C_EDGE);
     }
     fill_circle(cx + iround(sinf(a) * (r - 2)), cy - iround(cosf(a) * (r - 2)), 5, C_TEXT);
-    if (p) text_centre(cx, y + h - 16, "PUSHED", C_ORANGE, 0, 1);
 }
 
 static void close_popup(void) {
@@ -618,6 +620,7 @@ static void compose_panel(void) {
     compose_pagename();
     popDial = -1;                                       // a full redraw always shows the bars
     for (int k = 0; k < 2; k++) compose_bar(k);
+    for (int i = N_KEYS; i < N_BOXES; i++) compose_box(i);
 }
 static void compose_all(void) {
     fill_rect(0, 0, SW, SH, C_BG);
@@ -698,7 +701,7 @@ static void draw_idle(uint32_t now) {
 static void enter_idle(void) {
     idle = true;
     hidDirty = true;
-    for (int i = 0; i < N_KEYS; i++) hasPicture[i] = false;   // don't bring back old pictures later
+    for (int i = 0; i < N_BOXES; i++) hasPicture[i] = false;  // don't bring back old pictures later
     sl[0].pickup = sl[1].pickup = -1;
     calStep = calSlider = -1;
     fill_rect(0, 0, SW, SH, C_BG);
@@ -807,13 +810,13 @@ static void handle_line(char *buf) {
     if (idle && buf[0] != '?' && buf[0] != 0) leave_idle();
     switch (buf[0]) {
     case '?':
-        out("ORVOM1 " FW_VERSION " KEYS 14 BOX %d COLS 3 ROWS 4 DIALS 2 SLIDERS 2\n", BOX);
+        out("ORVOM1 " FW_VERSION " KEYS 14 BOX %d COLS 3 ROWS 4 DIALS 2 SLIDERS 2 DIALBOXES 2\n", BOX);
         break;
     case 'I': {                                         // I<n> <w> <h> + pixels
         int k = 0, w = 0, h = 0;
         sscanf(buf + 1, "%d %d %d", &k, &w, &h);
         size_t len = (size_t)w * (size_t)h * 2;
-        if (k >= 1 && k <= N_KEYS && w == BOX && h == BOX) {
+        if (k >= 1 && k <= N_BOXES && w == BOX && h == BOX) {
             hasPicture[k - 1] = read_bytes((uint8_t *)boxes[k - 1], len) == len;
         } else {                                        // wrong size: read and drop it
             uint8_t junk[64];
@@ -827,7 +830,7 @@ static void handle_line(char *buf) {
         sscanf(buf + 1, "%d %d %d %d", &k, &w, &h, &len);
         if (len < 0 || len > (int)sizeof packed) len = 0;
         size_t got = read_bytes(packed, (size_t)len);
-        if (k >= 1 && k <= N_KEYS && w == BOX && h == BOX && got == (size_t)len) {
+        if (k >= 1 && k <= N_BOXES && w == BOX && h == BOX && got == (size_t)len) {
             uint16_t *dst = boxes[k - 1];
             int o = 0;
             for (int i = 0; i + 2 < len && o < BOX * BOX; i += 3) {
@@ -840,13 +843,13 @@ static void handle_line(char *buf) {
     }
     case 'E': {
         int k = atoi(buf + 1);
-        if (k >= 1 && k <= N_KEYS) hasPicture[k - 1] = false;
+        if (k >= 1 && k <= N_BOXES) hasPicture[k - 1] = false;
         break;
     }
     case 'L': {
         int k = atoi(buf + 1);
         char *sp = strchr(buf, ' ');
-        if (k >= 1 && k <= N_KEYS) { label_to_picture(k - 1, sp ? sp + 1 : ""); push_box(k - 1); }
+        if (k >= 1 && k <= N_BOXES) { label_to_picture(k - 1, sp ? sp + 1 : ""); push_box(k - 1); }
         break;
     }
     case 'P':
@@ -1033,7 +1036,7 @@ int main(void) {
             if (idle) continue;                         // instant press feedback, drawn on the pad itself
             if (i < N_KEYS) push_box(i);
             else if (i < IN_DIAL1) push_pagekey(i - IN_PAGE_L);
-            else show_popup(i - IN_DIAL1, now);
+            else push_box(N_KEYS + i - IN_DIAL1);        // a dial's push button: its own box
         }
 
         for (int n = 0; n < 2; n++) {                   // dial turns
@@ -1053,8 +1056,8 @@ int main(void) {
                 show_popup(n, now);
             }
         }
-        // the card goes away a moment after the dial was last touched (never while it is held in)
-        if (popDial >= 0 && !state[IN_DIAL1 + popDial] && (int32_t)(now - popUntil) >= 0) close_popup();
+        // the card goes away a moment after the dial was last turned
+        if (popDial >= 0 && (int32_t)(now - popUntil) >= 0) close_popup();
         if (popDial >= 0 && (idle || calStep >= 0)) popDial = -1;
 
         hid_task();

@@ -158,6 +158,185 @@ pub async fn move_instance(source: Context, destination: Context, retain: bool) 
 	Ok(Some(new))
 }
 
+/// Gives an instance (and its children) the contexts of another slot, and points any of its own
+/// pictures at that slot's image folders. The folders themselves are moved by the caller.
+fn recontext(instance: &mut ActionInstance, destination: &Context) {
+	let images = |index: u16, context: &ActionContext| (instance_images_dir(context), instance_images_dir(&ActionContext::from_context(destination.clone(), index)));
+	let fix = |state: &mut ActionState, old_dir: &std::path::Path, new_dir: &std::path::Path| {
+		for path in std::iter::once(&mut state.image).chain(state.image_override.as_mut()) {
+			if let Ok(rest) = std::path::Path::new(path.as_str()).strip_prefix(old_dir) {
+				*path = new_dir.join(rest).to_string_lossy().into_owned();
+			}
+		}
+	};
+	let (old_dir, new_dir) = images(0, &instance.context);
+	for state in instance.states.iter_mut() {
+		fix(state, &old_dir, &new_dir);
+	}
+	instance.context = ActionContext::from_context(destination.clone(), 0);
+	if let Some(children) = &mut instance.children {
+		for (n, child) in children.iter_mut().enumerate() {
+			let index = n as u16 + 1;
+			let (old_dir, new_dir) = images(index, &child.context);
+			for state in child.states.iter_mut() {
+				fix(state, &old_dir, &new_dir);
+			}
+			child.context = ActionContext::from_context(destination.clone(), index);
+		}
+	}
+}
+
+/// The image folders that belong to the slot at `context` (the action and its children).
+fn slot_image_dirs(context: &Context) -> Vec<(String, std::path::PathBuf)> {
+	let folder = instance_images_dir(&ActionContext::from_context(context.clone(), 0)).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+	let prefix = format!("{}.{}.", context.controller, context.position);
+	let mut out = vec![];
+	if let Ok(entries) = std::fs::read_dir(&folder) {
+		for entry in entries.flatten() {
+			let name = entry.file_name().to_string_lossy().into_owned();
+			if entry.path().is_dir() && let Some(index) = name.strip_prefix(&prefix) && index.parse::<u16>().is_ok() {
+				out.push((index.to_owned(), entry.path()));
+			}
+		}
+	}
+	out
+}
+
+async fn disappear_all(instance: &ActionInstance) {
+	let _ = crate::events::outbound::will_appear::will_disappear(instance, true).await;
+	for child in instance.children.iter().flatten() {
+		let _ = crate::events::outbound::will_appear::will_disappear(child, true).await;
+	}
+}
+
+async fn appear_all(instance: &ActionInstance) {
+	let _ = crate::events::outbound::will_appear::will_appear(instance).await;
+	for child in instance.children.iter().flatten() {
+		let _ = crate::events::outbound::will_appear::will_appear(child).await;
+	}
+}
+
+/// Orvo: swaps what two boxes hold (either may be empty, so this also moves an action onto an
+/// empty box). Both must be the same kind of box. Returns the two slots afterwards.
+#[command]
+pub async fn swap_instances(a: Context, b: Context) -> Result<Option<(Option<ActionInstance>, Option<ActionInstance>)>, Error> {
+	if a.controller != b.controller || a.device != b.device || a.profile != b.profile {
+		return Ok(None);
+	}
+	if a.position == b.position {
+		let locks = acquire_locks().await;
+		let slot = get_slot(&a, &locks).await?.clone();
+		return Ok(Some((slot.clone(), slot)));
+	}
+
+	let mut locks = acquire_locks_mut().await;
+	let mut first = get_slot_mut(&a, &mut locks).await?.take();
+	let mut second = get_slot_mut(&b, &mut locks).await?.take();
+	for instance in first.iter().chain(second.iter()) {
+		disappear_all(instance).await;
+	}
+
+	// Trade the image folders through temporary names, so neither overwrites the other.
+	let (dirs_a, dirs_b) = (slot_image_dirs(&a), slot_image_dirs(&b));
+	let target = |context: &Context, index: &str| instance_images_dir(&ActionContext::from_context(context.clone(), index.parse().unwrap_or(0)));
+	let mut parked = vec![];
+	for (n, (index, dir)) in dirs_a.iter().chain(dirs_b.iter()).enumerate() {
+		let temp = dir.with_file_name(format!("orvo-swap-{n}"));
+		let _ = remove_dir_all(&temp).await;
+		if tokio::fs::rename(dir, &temp).await.is_ok() {
+			parked.push((n < dirs_a.len(), index.clone(), temp));
+		}
+	}
+	for (from_a, index, temp) in parked {
+		let dst = target(if from_a { &b } else { &a }, &index);
+		let _ = remove_dir_all(&dst).await;
+		let _ = tokio::fs::rename(&temp, &dst).await;
+	}
+
+	if let Some(instance) = &mut first {
+		recontext(instance, &b);
+	}
+	if let Some(instance) = &mut second {
+		recontext(instance, &a);
+	}
+	*get_slot_mut(&a, &mut locks).await? = second.clone();
+	*get_slot_mut(&b, &mut locks).await? = first.clone();
+	for instance in second.iter().chain(first.iter()) {
+		appear_all(instance).await;
+	}
+	save_profile_now(&a.device, &mut locks).await?;
+
+	Ok(Some((second, first)))
+}
+
+fn undo_dir() -> std::path::PathBuf {
+	config_dir().join("undo")
+}
+
+/// Orvo: takes the action off a box but keeps it (settings, pictures and all) so it can be put
+/// back with `orvo_unstash_instance`. Used when a drop replaces an action, so Ctrl+Z can undo it.
+/// Returns the stash's id, or None when the box was empty.
+#[command]
+pub async fn orvo_stash_instance(context: Context) -> Result<Option<String>, Error> {
+	let mut locks = acquire_locks_mut().await;
+	let slot = get_slot_mut(&context, &mut locks).await?;
+	let Some(instance) = slot.take() else { return Ok(None) };
+	disappear_all(&instance).await;
+
+	// Stashes only need to live as long as an undo might come: clear out old ones.
+	let root = undo_dir();
+	if let Ok(entries) = std::fs::read_dir(&root) {
+		for entry in entries.flatten() {
+			let old = entry.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().map(|e| e.as_secs() > 86_400).unwrap_or(false)).unwrap_or(false);
+			if old {
+				let _ = std::fs::remove_dir_all(entry.path());
+			}
+		}
+	}
+	let id = format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+	let dir = root.join(&id);
+	tokio::fs::create_dir_all(dir.join("images")).await?;
+	for (index, path) in slot_image_dirs(&context) {
+		let _ = tokio::fs::rename(&path, dir.join("images").join(index)).await;
+	}
+	tokio::fs::write(dir.join("instance.json"), serde_json::to_vec(&instance)?).await?;
+	save_profile_now(&context.device, &mut locks).await?;
+	Ok(Some(id))
+}
+
+/// Orvo: puts a stashed action back on its box. The box must be empty.
+#[command]
+pub async fn orvo_unstash_instance(stash: String) -> Result<Option<ActionInstance>, Error> {
+	if stash.is_empty() || !stash.chars().all(|c| c.is_ascii_digit()) {
+		return Ok(None);
+	}
+	let dir = undo_dir().join(&stash);
+	let instance: ActionInstance = serde_json::from_slice(&tokio::fs::read(dir.join("instance.json")).await?)?;
+	let context: Context = (&instance.context).into();
+
+	let mut locks = acquire_locks_mut().await;
+	let slot = get_slot_mut(&context, &mut locks).await?;
+	if slot.is_some() {
+		return Ok(None);
+	}
+	if let Ok(entries) = std::fs::read_dir(dir.join("images")) {
+		for entry in entries.flatten() {
+			let index = entry.file_name().to_string_lossy().parse::<u16>().unwrap_or(0);
+			let dst = instance_images_dir(&ActionContext::from_context(context.clone(), index));
+			if let Some(parent) = dst.parent() {
+				let _ = tokio::fs::create_dir_all(parent).await;
+			}
+			let _ = remove_dir_all(&dst).await;
+			let _ = tokio::fs::rename(entry.path(), &dst).await;
+		}
+	}
+	*slot = Some(instance.clone());
+	appear_all(&instance).await;
+	save_profile_now(&context.device, &mut locks).await?;
+	let _ = remove_dir_all(&dir).await;
+	Ok(Some(instance))
+}
+
 #[command]
 pub async fn remove_instance(context: ActionContext) -> Result<(), Error> {
 	let mut locks = acquire_locks_mut().await;

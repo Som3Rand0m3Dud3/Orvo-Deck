@@ -15,6 +15,7 @@
 	import { trayScale } from "$lib/tray";
 	import { MIXER_ACTIONS, PC_ACTION, SB_SLIDERS, SOUND_ACTION, appView, soundboard, voiceIcon, type SoundAction } from "$lib/soundboard";
 	import { actionLooks, lookKey } from "$lib/actionLooks";
+	import { pressToDrag } from "$lib/drag";
 	import ActionLookEditor from "./ActionLookEditor.svelte";
 
 	import { invoke } from "@tauri-apps/api/core";
@@ -223,13 +224,18 @@
 	let armed: Context | null = null;
 	$: armed = $inspectedInstance && typeof $inspectedInstance == "object" ? $inspectedInstance : null;
 	$: if (armed) setMinimized(false);
-	$: armedLabel = armed
-		? armed.controller == "Keypad"
-			? `Key ${armed.position + 1}`
-			: armed.controller == "Encoder"
-				? `Slider ${armed.position + 1}`
-				: armed.controller
-		: "";
+	// On the Orvo pads the boxes after the 12 keys are the dials' push buttons, and the encoders
+	// are the sliders (positions 0 and 1), then the dials' turning.
+	function boxName(target: Context): string {
+		const pad = target.device.startsWith("nd-");
+		if (target.controller == "Keypad") return pad && target.position >= 12 ? `Dial ${target.position - 11} button` : `Key ${target.position + 1}`;
+		if (target.controller == "Encoder") {
+			if (!pad) return `Dial ${target.position + 1}`;
+			return target.position < 2 ? `Slider ${target.position + 1}` : `Dial ${target.position - 1} turn`;
+		}
+		return target.controller;
+	}
+	$: armedLabel = armed ? boxName(armed) : "";
 	const fits = (action: Action, target: Context | null) => !target || action.controllers.includes(target.controller);
 	function pick(action: Action) {
 		if (!armed || !fits(action, armed)) return;
@@ -367,18 +373,14 @@
 											? 'cursor-pointer'
 											: 'opacity-40 cursor-not-allowed'
 										: 'cursor-grab active:cursor-grabbing'}"
-									draggable="true"
 									title={$localisations?.[action.plugin]?.[action.uuid]?.Tooltip ?? action.tooltip}
 									role="option"
 									aria-selected="false"
 									aria-disabled={!fits(action, armed)}
 									aria-label={nameOf(action)}
 									tabindex="0"
-									on:dragstart={(event) => {
-										if (!event.dataTransfer) return;
-										event.dataTransfer.effectAllowed = "copy";
-										event.dataTransfer.setData("action", JSON.stringify(action));
-									}}
+									on:pointerdown={(event) =>
+										pressToDrag(event, () => ({ kind: "action", action, icon: cubeIcon(action, $actionLooks), name: cubeName(action, $actionLooks) }))}
 									on:click={() => pick(action)}
 									on:contextmenu|preventDefault={() => (editingLook = action)}
 									on:keydown={(event) => {

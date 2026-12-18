@@ -6,6 +6,7 @@
 
 	import Clipboard from "phosphor-svelte/lib/Clipboard";
 	import Copy from "phosphor-svelte/lib/Copy";
+	import PencilSimple from "phosphor-svelte/lib/PencilSimple";
 	import Plus from "phosphor-svelte/lib/Plus";
 	import Trash from "phosphor-svelte/lib/Trash";
 	import InstanceEditor from "./InstanceEditor.svelte";
@@ -14,6 +15,8 @@
 	import { copiedItem, inspectedInstance, inspectedParentAction, openContextMenu } from "$lib/propertyInspector";
 	import { CanvasLock, renderImage, wantsVolumeBadge } from "$lib/rendererHelper";
 	import { settings } from "$lib/settings";
+	import { drag, dropTarget, pressToDrag, verdictForBox } from "$lib/drag";
+	import { getWebserverUrl } from "$lib/ports";
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
@@ -89,17 +92,33 @@
 	let contextMenuEl: HTMLDivElement;
 	async function contextMenu(event: MouseEvent | KeyboardEvent) {
 		event.preventDefault();
+		event.stopPropagation();
 		if (!active || !context) return;
 		const rect = canvas.getBoundingClientRect();
-		let x = event instanceof MouseEvent && event.x ? event.x : rect.left;
-		let y = event instanceof MouseEvent && event.y ? event.y : rect.bottom;
-		// The pad may be shrunk to make room for the action tray: the menu sits inside that zoom.
-		const zoom = parseFloat(getComputedStyle(canvas).getPropertyValue("--orvo-zoom")) || 1;
-		x /= zoom;
-		y /= zoom;
+		// The menu is placed on the page itself (not inside the pad, which may be shrunk or
+		// scrolled), so the pointer's position on the window is where it opens.
+		const x = event instanceof MouseEvent && event.clientX ? event.clientX : rect.left;
+		const y = event instanceof MouseEvent && event.clientY ? event.clientY : rect.bottom;
 		$openContextMenu = { context, x, y };
 		await tick();
+		if (contextMenuEl) {
+			// keep it on screen
+			const m = contextMenuEl.getBoundingClientRect();
+			contextMenuEl.style.left = `${Math.max(4, Math.min(x, window.innerWidth - m.width - 4))}px`;
+			contextMenuEl.style.top = `${Math.max(4, Math.min(y, window.innerHeight - m.height - 4))}px`;
+		}
 		contextMenuEl?.querySelector("button")?.focus();
+	}
+	function toBody(node: HTMLElement) {
+		document.body.appendChild(node);
+		return { destroy: () => node.remove() };
+	}
+	function edit() {
+		$openContextMenu = null;
+		if (!context) return;
+		if (!slot) $inspectedInstance = context;
+		else if (slot.action.uuid == "opendeck.multiaction" || slot.action.uuid == "opendeck.toggleaction") $inspectedParentAction = context;
+		else $inspectedInstance = slot.context;
 	}
 
 	let showEditor = false;
@@ -217,6 +236,34 @@
 		clearAndRedraw();
 	}
 
+	// Drag the action on this box somewhere else (a copy of the box follows the pointer).
+	function ghostIcon(): string {
+		try {
+			return canvas.toDataURL();
+		} catch {
+			const icon = slot?.action.icon ?? "";
+			return icon.startsWith("data:") ? icon : !icon.startsWith("opendeck/") ? getWebserverUrl(icon) : icon.replace("opendeck", "");
+		}
+	}
+	function startDrag(event: PointerEvent) {
+		if (!active || !context || !slot) return;
+		const ctx = context;
+		pressToDrag(event, () =>
+			slot
+				? {
+						kind: "instance",
+						source: ctx,
+						controllers: slot.action.controllers,
+						occupied: true,
+						icon: ghostIcon(),
+						name: (state?.show && (state?.text_override || state?.text)) || slot.action.name,
+					}
+				: null,
+		);
+	}
+	$: verdict = verdictForBox($drag, context);
+	$: draggingThis = !!$drag && $drag.payload.kind == "instance" && !!context && JSON.stringify($drag.payload.source) == JSON.stringify(context);
+
 	async function triggerVirtualPress() {
 		if (!active || !context || !slot) return;
 		await invoke("trigger_virtual_press", { context });
@@ -226,7 +273,12 @@
 		label + (slot ? ": " + slot.action.name + (state?.show && (state?.text_override || state?.text) ? " - " + (state.text_override || state.text) : "") : "");
 </script>
 
-<div class="group relative" style={`transform: scale(${(112 /* desired inner size */ / size) * scale});`}>
+<div
+	class="group relative transition-opacity"
+	class:opacity-40={draggingThis}
+	style={`transform: scale(${(112 /* desired inner size */ / size) * scale});`}
+	use:dropTarget={active && context ? { kind: "box", context, occupied: !!slot } : null}
+>
 	<canvas
 		bind:this={canvas}
 		class="relative border-3 border-neutral-700 rounded-3xl outline-none outline-offset-2 outline-blue-500"
@@ -237,13 +289,10 @@
 		style:background={slot != null ? "#181c18" : undefined}
 		{width}
 		{height}
-		draggable={slot != null}
 		{tabindex}
 		{role}
 		aria-label={accessibleLabel}
-		on:dragstart
-		on:dragover
-		on:drop
+		on:pointerdown={startDrag}
 		on:click|stopPropagation={select}
 		on:dblclick|stopPropagation={triggerVirtualPress}
 		on:keydown={(e) => {
@@ -267,6 +316,17 @@
 			<Plus size="40" weight="bold" />
 		</div>
 	{/if}
+	{#if verdict && verdict != "none"}
+		<!-- where the dragged tile would land: blue = goes here, orange = swaps / replaces, red = can't -->
+		<div
+			class="absolute inset-0 pointer-events-none rounded-3xl drop-mark"
+			class:drop-ok={verdict == "add" || verdict == "move"}
+			class:drop-swap={verdict == "swap" || verdict == "replace"}
+			class:drop-no={verdict == "blocked"}
+			class:rounded-full!={context?.controller == "Encoder" && !square}
+			aria-hidden="true"
+		></div>
+	{/if}
 	{#if isTouchPoint && !slot}
 		<div class="absolute left-1/4 top-1/2 w-1/2 border-t-4 border-neutral-700 pointer-events-none"></div>
 	{/if}
@@ -275,26 +335,29 @@
 {#if $openContextMenu && $openContextMenu?.context == context}
 	<div
 		bind:this={contextMenuEl}
-		class="absolute w-32 font-semibold text-sm text-neutral-300 bg-neutral-700 border border-neutral-600 rounded-lg divide-y divide-neutral-600! z-10"
+		use:toBody
+		class="fixed w-40 font-semibold text-sm text-neutral-300 bg-neutral-800 border border-neutral-600 rounded-lg shadow-xl z-[60] overflow-hidden"
 		style={`left: ${$openContextMenu.x}px; top: ${$openContextMenu.y}px;`}
+		role="menu"
 	>
-		{#if !slot}
-			<button class="flex flex-row items-center w-full p-2 hover:bg-neutral-600 transition-colors rounded-lg cursor-pointer" on:click|stopPropagation={paste}>
-				<Clipboard size="18" class="text-neutral-300" />
-				<span class="ml-2">{$t("key.paste")}</span>
-			</button>
-		{:else}
-			<button class="flex flex-row items-center w-full p-2 hover:bg-neutral-600 transition-colors rounded-t-lg cursor-pointer" on:click|stopPropagation={copy}>
+		<button class="menu-item" role="menuitem" on:click|stopPropagation={edit}>
+			<PencilSimple size="18" class="text-neutral-300" />
+			<span class="ml-2">{slot ? "Edit" : "Add action"}</span>
+		</button>
+		{#if slot}
+			<button class="menu-item" role="menuitem" on:click|stopPropagation={copy}>
 				<Copy size="18" class="text-neutral-300" />
 				<span class="ml-2">{$t("key.copy")}</span>
 			</button>
-			{#if $copiedItem}
-				<button class="flex flex-row items-center w-full p-2 hover:bg-neutral-600 transition-colors cursor-pointer" on:click|stopPropagation={pasteOver}>
-					<Clipboard size="18" class="text-neutral-300" />
-					<span class="ml-2">{$t("key.paste")}</span>
-				</button>
-			{/if}
-			<button class="flex flex-row items-center w-full p-2 hover:bg-neutral-600 transition-colors rounded-b-lg cursor-pointer" on:click|stopPropagation={clear}>
+		{/if}
+		{#if $copiedItem}
+			<button class="menu-item" role="menuitem" on:click|stopPropagation={slot ? pasteOver : paste}>
+				<Clipboard size="18" class="text-neutral-300" />
+				<span class="ml-2">{$t("key.paste")}</span>
+			</button>
+		{/if}
+		{#if slot}
+			<button class="menu-item" role="menuitem" on:click|stopPropagation={clear}>
 				<Trash size="18" class="text-red-400" />
 				<span class="ml-2">{$t("key.delete")}</span>
 			</button>
@@ -307,3 +370,39 @@
 		<InstanceEditor bind:instance={slot} bind:showEditor panel={true} />
 	</div>
 {/if}
+
+<style>
+	.menu-item {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		padding: 0.5rem;
+		cursor: pointer;
+		transition: background-color 0.15s;
+	}
+	.menu-item:hover,
+	.menu-item:focus-visible {
+		background: var(--color-neutral-700, #404040);
+		outline: none;
+	}
+	.menu-item + .menu-item {
+		border-top: 1px solid var(--color-neutral-600, #525252);
+	}
+	.drop-mark {
+		margin: -4px;
+		border: 4px solid transparent;
+	}
+	.drop-ok {
+		border-color: var(--orvo-accent);
+		background: color-mix(in srgb, var(--orvo-accent) 18%, transparent);
+	}
+	.drop-swap {
+		border-color: #fb923c;
+		background: rgb(251 146 60 / 0.16);
+	}
+	.drop-no {
+		border-color: #f87171;
+		background: rgb(248 113 113 / 0.12);
+	}
+</style>

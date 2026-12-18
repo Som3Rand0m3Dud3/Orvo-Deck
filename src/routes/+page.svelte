@@ -14,6 +14,8 @@
 	import PadFirmware from "../components/PadFirmware.svelte";
 	import AppUpdateCard from "../components/AppUpdateCard.svelte";
 	import OrvoDialog from "../components/OrvoDialog.svelte";
+	import DragGhost from "../components/DragGhost.svelte";
+	import "$lib/undo";
 	import PadPreloader from "../components/PadPreloader.svelte";
 	import PagesNav from "../components/PagesNav.svelte";
 	import PanelResizer from "../components/PanelResizer.svelte";
@@ -168,3 +170,4 @@
 </div>
 
 <OrvoDialog />
+<DragGhost />

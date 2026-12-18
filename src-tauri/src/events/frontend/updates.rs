@@ -294,3 +294,175 @@ mod linux_tests {
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 }
+
+// ---------- Linux: put the AppImage in place and in the app menu ----------
+//
+// An AppImage downloaded from GitHub runs from wherever it was saved (usually Downloads) and has
+// no menu entry. On first start Orvo Studio offers to install itself: the file moves to
+// ~/Applications/Orvo-Studio.AppImage and gets a menu entry with its icon. The updater then
+// replaces that file in place, so the menu entry keeps working through every update.
+
+#[derive(Serialize)]
+pub struct InstallOffer {
+	/// where the AppImage runs from now
+	from: String,
+	/// where it would go
+	to: String,
+}
+
+#[cfg(target_os = "linux")]
+mod linux_install {
+	use std::path::{Path, PathBuf};
+
+	pub const FILE_NAME: &str = "Orvo-Studio.AppImage";
+	pub const DESKTOP_ID: &str = "com.orvo.studio.desktop";
+
+	pub fn home() -> Option<PathBuf> {
+		std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+	}
+	pub fn target() -> Option<PathBuf> {
+		Some(home()?.join("Applications").join(FILE_NAME))
+	}
+	pub fn desktop_file() -> Option<PathBuf> {
+		Some(home()?.join(".local/share/applications").join(DESKTOP_ID))
+	}
+	pub fn icon_file() -> Option<PathBuf> {
+		Some(home()?.join(".local/share/icons/hicolor/512x512/apps/com.orvo.studio.png"))
+	}
+	pub fn dismissed_flag() -> PathBuf {
+		crate::shared::config_dir().join("orvo-install-dismissed")
+	}
+
+	/// The menu entry already starts this very file.
+	pub fn has_menu_entry(appimage: &Path) -> bool {
+		let Some(file) = desktop_file() else { return false };
+		std::fs::read_to_string(file).map(|text| text.contains(&*appimage.to_string_lossy())).unwrap_or(false)
+	}
+
+	/// A path written into a desktop file's Exec line (quoted, with the few characters the
+	/// desktop entry spec treats specially escaped).
+	pub fn exec_path(path: &Path) -> String {
+		let raw = path.to_string_lossy();
+		let mut out = String::from("\"");
+		for c in raw.chars() {
+			if matches!(c, '"' | '`' | '$' | '\\') {
+				out.push('\\');
+			}
+			out.push(c);
+		}
+		out.push('"');
+		out
+	}
+
+	pub fn write_menu_entry(appimage: &Path) -> std::io::Result<()> {
+		use std::io::Write;
+		let (Some(desktop), Some(icon)) = (desktop_file(), icon_file()) else {
+			return Err(std::io::Error::other("no home folder"));
+		};
+		if let Some(dir) = icon.parent() {
+			std::fs::create_dir_all(dir)?;
+		}
+		std::fs::write(&icon, include_bytes!("../../../icons/icon.png"))?;
+		if let Some(dir) = desktop.parent() {
+			std::fs::create_dir_all(dir)?;
+		}
+		let entry = format!(
+			"[Desktop Entry]\nType=Application\nName=Orvo Studio\nComment=Set up your Orvo pad\nExec={} %u\nIcon={}\nTerminal=false\nCategories=Utility;AudioVideo;\nMimeType=x-scheme-handler/opendeck;\n",
+			exec_path(appimage),
+			icon.to_string_lossy()
+		);
+		let partial = desktop.with_extension("desktop.partial");
+		let mut file = std::fs::File::create(&partial)?;
+		file.write_all(entry.as_bytes())?;
+		file.sync_all()?;
+		std::fs::rename(&partial, &desktop)?;
+		// Menus pick new entries up by themselves; this only makes it quicker where it exists.
+		let _ = std::process::Command::new("update-desktop-database")
+			.arg(desktop.parent().unwrap_or(Path::new(".")))
+			.stdout(std::process::Stdio::null())
+			.stderr(std::process::Stdio::null())
+			.status();
+		Ok(())
+	}
+
+	/// Start-with-the-computer entries that point at the old file are pointed at the new one.
+	pub fn repoint_autostart(old: &Path, new: &Path) {
+		let Some(dir) = home().map(|h| h.join(".config/autostart")) else { return };
+		let (old, new) = (old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
+		let Ok(entries) = std::fs::read_dir(dir) else { return };
+		for entry in entries.flatten() {
+			let path = entry.path();
+			if path.extension().is_some_and(|e| e == "desktop")
+				&& let Ok(text) = std::fs::read_to_string(&path)
+				&& text.contains(&old)
+			{
+				let _ = std::fs::write(&path, text.replace(&old, &new));
+			}
+		}
+	}
+}
+
+/// Linux: whether to offer to install the running AppImage (None = nothing to offer).
+#[command]
+pub fn orvo_install_offer() -> Option<InstallOffer> {
+	#[cfg(target_os = "linux")]
+	{
+		use linux_install::*;
+		let current = running_appimage()?;
+		let to = target()?;
+		// already in the menu (wherever it lives), or the person said no
+		if dismissed_flag().exists() || has_menu_entry(&current) {
+			return None;
+		}
+		Some(InstallOffer { from: current.to_string_lossy().into_owned(), to: to.to_string_lossy().into_owned() })
+	}
+	#[cfg(not(target_os = "linux"))]
+	None
+}
+
+/// Linux: "Not now / don't ask again" for the install offer.
+#[command]
+pub fn orvo_install_dismiss() {
+	#[cfg(target_os = "linux")]
+	let _ = std::fs::write(linux_install::dismissed_flag(), b"1");
+}
+
+/// Linux: moves the running AppImage to ~/Applications, adds the menu entry and restarts from there.
+#[command]
+pub async fn orvo_install_appimage(app: AppHandle) -> Result<(), Error> {
+	#[cfg(target_os = "linux")]
+	{
+		use linux_install::*;
+		use std::os::unix::fs::PermissionsExt;
+		let Some(current) = running_appimage() else {
+			return Err(anyhow::anyhow!("Orvo Studio isn't running from an AppImage it can move").into());
+		};
+		let Some(to) = target() else {
+			return Err(anyhow::anyhow!("No home folder found").into());
+		};
+		if current != to {
+			if let Some(dir) = to.parent() {
+				tokio::fs::create_dir_all(dir).await?;
+			}
+			// copy next to the target, then swap it in: a half-copied file never takes its place
+			let partial = to.with_file_name(format!(".{FILE_NAME}.install"));
+			tokio::fs::copy(&current, &partial).await?;
+			tokio::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).await?;
+			tokio::fs::rename(&partial, &to).await?;
+		}
+		write_menu_entry(&to)?;
+		repoint_autostart(&current, &to);
+		if current != to {
+			// This copy keeps running from the old file until it exits; Linux keeps it alive.
+			let _ = tokio::fs::remove_file(&current).await;
+			relaunch_command(&to).spawn()?;
+			app.exit(0);
+		}
+		Ok(())
+	}
+	#[cfg(not(target_os = "linux"))]
+	{
+		let _ = app;
+		Err(anyhow::anyhow!("Only for Linux").into())
+	}
+}

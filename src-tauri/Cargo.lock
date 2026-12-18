@@ -3917,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "opendeck"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "active-win-pos-rs",
  "anyhow",

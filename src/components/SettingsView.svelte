@@ -106,6 +106,22 @@
 		invoke("orvo_pad_settings", { fkeys: value }).catch(() => {});
 	}
 
+	// Linux AppImage: install into ~/Applications with an app menu entry.
+	let installOffer: { from: string; to: string } | null = null;
+	invoke<{ from: string; to: string } | null>("orvo_install_offer")
+		.then((o) => (installOffer = o))
+		.catch(() => {});
+	let installing = false;
+	async function installApp() {
+		installing = true;
+		try {
+			await invoke("orvo_install_appimage");
+		} catch (error) {
+			installing = false;
+			await message(String(error), { title: "Install Orvo Studio", kind: "error" });
+		}
+	}
+
 	let testVersions = true;
 	try {
 		const saved = localStorage.getItem("orvo-test-versions");
@@ -371,6 +387,19 @@
 					{updateState == "checking" ? $t("settings.updates.checking") : $t("settings.updates.check")}
 				</button>
 			</div>
+
+			{#if installOffer}
+				<div class="flex items-center gap-3 mt-2">
+					<button
+						class="px-3 h-8 rounded-lg text-sm font-semibold text-white disabled:opacity-50"
+						style="background: var(--orvo-accent)"
+						disabled={installing}
+						title="Moves Orvo Studio to {installOffer.to} and adds it to your app menu"
+						on:click={installApp}>{installing ? "Installing…" : "Install to app menu"}</button
+					>
+					<span class="text-xs text-neutral-400">Running from {installOffer.from}</span>
+				</div>
+			{/if}
 
 			<label class="flex items-center gap-2 mt-2 text-sm text-neutral-400">
 				<input type="checkbox" checked={testVersions} on:change={(e) => setTestVersions(e.currentTarget.checked)} />
