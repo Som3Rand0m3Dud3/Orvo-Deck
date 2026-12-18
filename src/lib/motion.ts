@@ -109,3 +109,15 @@ export function cornerOpen(_node: Element, { duration = 150 }: { duration?: numb
 export function cornerClose(_node: Element, { duration = 90 }: { duration?: number } = {}) {
 	return { duration: dur(duration), css: (t: number) => `transform-origin: 0 0; transform: scale(${0.3 + 0.7 * t}); opacity: ${t}` };
 }
+
+// While a whole page is sliding, nothing else should ask for a redraw: slider positions and box
+// pictures wait these few frames and land right after.
+let holdUntil = 0;
+/** Marks the next `ms` as "a page is moving". */
+export const hold = (ms = 300) => (holdUntil = Math.max(holdUntil, performance.now() + dur(ms) + 20));
+export const moving = () => performance.now() < holdUntil;
+/** Resolves at once, or as soon as the page that is moving has landed. */
+export function calm(): Promise<void> {
+	const left = holdUntil - performance.now();
+	return left > 0 ? new Promise((done) => setTimeout(done, left)) : Promise.resolve();
+}

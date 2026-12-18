@@ -26,7 +26,7 @@
 	--orvo-orange: #ff8a3d;
 	--orvo-panel: #111419;
 	--orvo-stage: #0e1014;
-	--orvo-shadow: 0 30px 60px rgba(0, 0, 0, 0.35);
+	--orvo-shadow: 0 16px 34px rgba(0, 0, 0, 0.4);
 	color-scheme: dark;
 	font-family: Inter, "Segoe UI", system-ui, sans-serif;
 }
@@ -49,7 +49,7 @@
 	--orvo-accent: #2c5bd8;
 	--orvo-panel: #ffffff;
 	--orvo-stage: #eef1f5;
-	--orvo-shadow: 0 20px 50px rgba(30, 40, 60, 0.12);
+	--orvo-shadow: 0 14px 30px rgba(30, 40, 60, 0.14);
 	color-scheme: light;
 }
 body {

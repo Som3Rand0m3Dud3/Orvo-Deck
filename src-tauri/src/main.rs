@@ -197,6 +197,7 @@ async fn main() {
 			frontend::gfx::orvo_gfx_state,
 			frontend::gfx::orvo_gfx_request,
 			frontend::gfx::orvo_gfx_keep,
+			frontend::gfx::orvo_save_report,
 			frontend::pad::orvo_take_startup_notice,
 			frontend::pad::orvo_slider_changed,
 			frontend::pad::orvo_slider_refresh,

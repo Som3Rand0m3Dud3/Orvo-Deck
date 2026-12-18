@@ -16,7 +16,8 @@
 	import { CanvasLock, renderImage, wantsVolumeBadge } from "$lib/rendererHelper";
 	import { settings } from "$lib/settings";
 	import { drag, dropTarget, pressToDrag, verdictForBox } from "$lib/drag";
-	import { cornerClose, cornerOpen, landingQuiet } from "$lib/motion";
+	import { calm, cornerClose, cornerOpen, landingQuiet } from "$lib/motion";
+	import { count } from "$lib/perf";
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
@@ -64,7 +65,9 @@
 	}
 
 	listen("update_state", ({ payload }: { payload: { context: string; contents: ActionInstance | null } }) => {
-		if (payload.context == slot?.context) slot = payload.contents;
+		if (payload.context != slot?.context) return;
+		count("box updates");
+		slot = payload.contents;
 	});
 
 	listen("key_moved", ({ payload }: { payload: { context: Context; pressed: boolean } }) => {
@@ -217,6 +220,8 @@
 	export let height: number = size;
 	$: (async () => {
 		const sl = structuredClone(slot);
+		await calm(); // not while a page is sliding
+		count("box redraws");
 		if (!sl) {
 			const unlock = await lock.lock();
 			try {

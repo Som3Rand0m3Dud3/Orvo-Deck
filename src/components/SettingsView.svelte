@@ -16,6 +16,7 @@
 	import { listen } from "@tauri-apps/api/event";
 	import { ask, message } from "$lib/dialog";
 	import { gfx, motionChoice, type MotionChoice } from "$lib/motion";
+	import { record } from "$lib/perf";
 
 	type Release = { tag: string; version: string; name: string; notes: string; date: string; page: string; installer: string | null; newer: boolean; current: boolean; prerelease: boolean };
 	let releases: Release[] | null = null;
@@ -171,6 +172,25 @@
 		if (updateState != "installing") checkUpdates();
 	} else if (!showPopup) wasOpen = false;
 
+	// "Is it smooth?": closes Settings, times every frame for 12 seconds while tabs are switched,
+	// and saves what it saw as a small text file.
+	let measuring = false;
+	async function measure() {
+		if (measuring) return;
+		if (!(await ask("Check smoothness?\n\nSettings closes and Orvo Studio records for 12 seconds. During that time, switch between the tabs a few times, the way you normally would. A short report is then saved in your Downloads folder.", { title: "Smoothness check", kind: "info", okLabel: "Start", cancelLabel: "Cancel" })))
+			return;
+		measuring = true;
+		showPopup = false;
+		try {
+			const text = await record(12);
+			const path: string = await invoke("orvo_save_report", { text });
+			await message(`Saved:\n${path}`, { title: "Smoothness check" });
+		} catch (error) {
+			await message(String(error), { title: "Smoothness check", kind: "error" });
+		}
+		measuring = false;
+	}
+
 	async function setGfx(on: boolean) {
 		if (on && !(await ask("Turn on smooth graphics?\n\nOrvo Studio restarts and asks if everything looks right. If the window comes back blank, just wait 20 seconds: it switches itself off and restarts.", { title: "Smooth graphics", kind: "info", okLabel: "Turn on", cancelLabel: "Cancel" })))
 			return;
@@ -272,6 +292,11 @@
 			<span class="text-neutral-400">Running now: drawing on the graphics card {$gfx.compositing ? "yes" : "no"} · frames sent straight to the screen {$gfx.direct ? "yes" : "no"}</span>
 		</p>
 	{/if}
+
+	<div class="flex flex-row items-center mx-2 mb-3 gap-3">
+		<span class="text-neutral-400" title="Times every frame for 12 seconds and saves a short report">Smoothness check:</span>
+		<button class="px-4 h-9 rounded-lg text-sm bg-neutral-700 text-neutral-100 hover:bg-neutral-600" disabled={measuring} on:click={measure}>Record 12 seconds</button>
+	</div>
 
 	<div class="flex flex-row items-center mx-2 mb-3 gap-3">
 		<label for="settings-tray-scale" class="text-neutral-400">Bottom panel size:</label>

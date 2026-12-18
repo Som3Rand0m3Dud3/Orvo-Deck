@@ -6,6 +6,7 @@
 
 	import { renderImage, wantsVolumeBadge } from "$lib/rendererHelper";
 	import { settings } from "$lib/settings";
+	import { moving } from "$lib/motion";
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
@@ -59,6 +60,7 @@
 
 	async function run() {
 		timer = null;
+		if (moving()) return schedule(350); // not while a page is sliding
 		if (running) {
 			again = true;
 			return;

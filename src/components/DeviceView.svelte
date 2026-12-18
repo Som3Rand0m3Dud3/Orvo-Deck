@@ -19,7 +19,8 @@
 	import { finishSoundKey, plainAction } from "$lib/soundboard";
 	import { drag, dropTarget, onDrop, type DragPayload, type DropTarget } from "$lib/drag";
 	import { pushUndo } from "$lib/undo";
-	import { EASE, EASE_OUT, MED, PANEL_MS, lite, play, quietLanding } from "$lib/motion";
+	import { EASE, EASE_OUT, MED, PANEL_MS, calm, lite, moving, play, quietLanding } from "$lib/motion";
+	import { count } from "$lib/perf";
 	import { fade } from "svelte/transition";
 
 	export let device: DeviceInfo;
@@ -146,6 +147,7 @@
 	$: sliderCount = isNineDeck ? Math.min(device.encoders, isM1 ? 2 : 1) : 0;
 	$: dialCount = isM1 ? Math.max(0, Math.min(2, device.encoders - sliderCount)) : 0;
 	let sliderValues: (number | null)[] = [null, null];
+	const sliderWaiting: (number | null)[] = [null, null];
 
 	// Each dial has one box that shows either its push button ("click") or its turning ("turn");
 	// the small button in the box's corner switches between the two.
@@ -221,7 +223,20 @@
 		}
 	}
 	const unlistenSlider = listen("pad_slider", ({ payload }: { payload: { device: string; value: number; index?: number } }) => {
-		if (payload.device == device.id) sliderValues[payload.index ?? 0] = payload.value;
+		if (payload.device != device.id) return;
+		count("slider moves");
+		const index = payload.index ?? 0;
+		if (!moving()) sliderValues[index] = payload.value;
+		else {
+			// a page is sliding: keep only the newest position and show it once the page has landed
+			const first = sliderWaiting[index] == null;
+			sliderWaiting[index] = payload.value;
+			if (first)
+				calm().then(() => {
+					sliderValues[index] = sliderWaiting[index] ?? sliderValues[index];
+					sliderWaiting[index] = null;
+				});
+		}
 	});
 	onDestroy(() => unlistenSlider.then((f) => f()));
 

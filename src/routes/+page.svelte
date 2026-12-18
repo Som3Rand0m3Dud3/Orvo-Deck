@@ -26,7 +26,9 @@
 	import SettingsView from "../components/SettingsView.svelte";
 	import SoundboardView from "../components/SoundboardView.svelte";
 	import TabBar from "../components/TabBar.svelte";
-	import { EASE, gfx, lite, pageSlide, play, replay } from "$lib/motion";
+	import { EASE, gfx, hold, lite, pageSlide, play, replay } from "$lib/motion";
+	import { mark } from "$lib/perf";
+	import { tick } from "svelte";
 	import { ask, closeDialog } from "$lib/dialog";
 	import { invoke } from "@tauri-apps/api/core";
 	import MixerView from "../components/MixerView.svelte";
@@ -58,26 +60,43 @@
 	let pageDir = 1;
 	$: if ($appView != lastView) {
 		pageDir = Math.sign(ORDER.indexOf($appView) - ORDER.indexOf(lastView)) || 1;
+		mark(`${lastView} -> ${$appView}`);
 		lastView = $appView;
+		hold(300);
 	}
-	// The pad page is only hidden, never unloaded, so it slides by hand.
+	// The pad page is never hidden or unloaded: it stays drawn, in place, as one finished layer.
+	// Another page lies on top of it, on an opaque "curtain". Switching tabs therefore redraws
+	// nothing on the pad page: it only moves sideways while the curtain fades over or off it.
+	let curtainEl: HTMLElement;
 	function padPage(node: HTMLElement, state: { active: boolean; dir: number }) {
 		let active = state.active;
-		if (!active) node.style.display = "none";
+		let running: (Animation | null)[] = [];
+		const rest = () => {
+			node.inert = !active;
+			if (!curtainEl) return;
+			curtainEl.style.opacity = active ? "0" : "1";
+			curtainEl.style.visibility = active ? "hidden" : "visible";
+		};
+		tick().then(rest);
 		return {
 			update(next: { active: boolean; dir: number }) {
 				if (next.active == active) return;
 				active = next.active;
-				if (active) {
-					node.style.display = "";
-					if ($lite) play(node, [{ opacity: 0.4 }, { opacity: 1 }], 110, "ease-out");
-					else play(node, [{ opacity: 0, transform: `translateX(${next.dir * 14}%)` }, { opacity: 1, transform: "none" }], 260, EASE);
-				} else {
-					const leaving = $lite ? null : play(node, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-next.dir * 14}%)` }], 260, EASE);
-					const hide = () => !active && (node.style.display = "none");
-					if (leaving) leaving.onfinish = hide;
-					else hide();
-				}
+				for (const animation of running) animation?.cancel();
+				running = [];
+				node.inert = !active;
+				if (!curtainEl) return;
+				curtainEl.style.visibility = "visible";
+				curtainEl.style.opacity = active ? "0" : "1";
+				if ($lite) return rest(); // no graphics card: the pad page just appears, nothing big moves
+				const off = `translateX(${(active ? 1 : -1) * next.dir * 14}%)`;
+				running = [
+					play(curtainEl, active ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], 260, EASE),
+					play(node, active ? [{ transform: off }, { transform: "none" }] : [{ transform: "none" }, { transform: off }], 260, EASE),
+				];
+				const last = running[0];
+				if (last) last.onfinish = rest;
+				else rest();
 			},
 		};
 	}
@@ -140,14 +159,10 @@
 	</header>
 
 	<!-- The pages slide sideways into each other, toward the tab that was clicked. The pad page
-	     stays loaded underneath (it keeps the pad's screen up to date). -->
+	     stays drawn underneath the others (it keeps the pad's screen up to date); the order of
+	     the three layers below is what stacks them: pad page, curtain, the other page. -->
 	<div class="relative grow min-h-0 overflow-hidden">
-	{#if $appView == "soundboard"}
-		<div class="absolute inset-0 flex flex-col" in:pageSlide={{ dir: pageDir }} out:pageSlide={{ dir: pageDir, out: true }}><SoundboardView /></div>
-	{:else if $appView == "mixer"}
-		<div class="absolute inset-0 flex flex-col" in:pageSlide={{ dir: pageDir }} out:pageSlide={{ dir: pageDir, out: true }}><MixerView /></div>
-	{/if}
-	<div class="absolute inset-0 flex flex-row" use:padPage={{ active: $appView == "pad", dir: pageDir }}>
+	<div class="absolute inset-0 flex flex-row" style="will-change: opacity" use:padPage={{ active: $appView == "pad", dir: pageDir }}>
 		<div class="relative flex shrink-0 min-h-0" style="width: {leftWidth}px">
 			<aside class="flex flex-col w-full bg-neutral-900 border-r border-neutral-700 min-h-0">
 				<div class="p-3">
@@ -205,6 +220,12 @@
 			</aside>
 		</div>
 	</div>
+	<div bind:this={curtainEl} class="absolute inset-0 pointer-events-none" style="background: var(--orvo-stage); will-change: opacity; opacity: 0; visibility: hidden" aria-hidden="true"></div>
+	{#if $appView == "soundboard"}
+		<div class="absolute inset-0 flex flex-col" in:pageSlide={{ dir: pageDir }} out:pageSlide={{ dir: pageDir, out: true }}><SoundboardView /></div>
+	{:else if $appView == "mixer"}
+		<div class="absolute inset-0 flex flex-col" in:pageSlide={{ dir: pageDir }} out:pageSlide={{ dir: pageDir, out: true }}><MixerView /></div>
+	{/if}
 	</div>
 </div>
 

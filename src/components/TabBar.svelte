@@ -37,7 +37,7 @@
 	});
 </script>
 
-<div bind:this={bar} role="tablist" aria-label="Pages" class="relative flex gap-1 p-1 rounded-xl bg-neutral-800 border border-neutral-700">
+<div bind:this={bar} role="tablist" aria-label="Pages" class="relative isolate flex gap-1 p-1 rounded-xl bg-neutral-800 border border-neutral-700">
 	<div
 		class="drop absolute top-1 bottom-1 rounded-lg bg-neutral-950"
 		class:ready={ready && !$reduced}

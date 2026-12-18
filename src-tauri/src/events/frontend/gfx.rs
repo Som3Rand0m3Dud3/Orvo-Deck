@@ -87,3 +87,13 @@ pub fn orvo_gfx_keep() -> Result<(), Error> {
 	write("full")?;
 	Ok(())
 }
+
+/// Saves the "is it smooth?" report from Settings into the Downloads folder and returns where.
+#[command]
+pub fn orvo_save_report(app: AppHandle, text: String) -> Result<String, Error> {
+	use tauri::Manager;
+	let dir = app.path().download_dir().or_else(|_| app.path().home_dir()).map_err(|e| anyhow::anyhow!(e))?;
+	let path = dir.join("orvo-smoothness.txt");
+	std::fs::write(&path, text)?;
+	Ok(path.to_string_lossy().into_owned())
+}
