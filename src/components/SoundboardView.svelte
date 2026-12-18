@@ -263,21 +263,34 @@
 				<div class="flex items-center justify-center w-12 h-12 rounded-xl shrink-0" style="background: color-mix(in srgb, var(--orvo-accent) 22%, transparent)">
 					<Microphone size="26" class="text-neutral-100" />
 				</div>
-				<div class="grow min-w-[16rem]">
-					<h2 class="font-semibold text-neutral-100">Set up the virtual mic (one time)</h2>
-					<p class="mt-1 text-sm text-neutral-400 max-w-2xl">
-						Orvo sends your voice and your sounds into a virtual mic that Discord, OBS and games can pick. It uses the free <strong class="text-neutral-200"
-							>VB-Audio Virtual Cable</strong
-						>: download it, run
-						<em>VBCABLE_Setup_x64</em> as administrator, press <em>Install Driver</em>, then restart your PC. Until then, sounds still play in your headphones.
-					</p>
-				</div>
+				{#if state.platform == "linux"}
+					<div class="grow min-w-[16rem]">
+						<h2 class="font-semibold text-neutral-100">No sound server found</h2>
+						<p class="mt-1 text-sm text-neutral-400 max-w-2xl">
+							Orvo Studio plays and records through your system's sound server (PipeWire or PulseAudio) and creates its virtual mic there, so it never takes
+							your sound card away from other apps. It could not reach one. On PipeWire, make sure <em>pipewire-pulse</em> is installed and running, then
+							check again.
+						</p>
+					</div>
+				{:else}
+					<div class="grow min-w-[16rem]">
+						<h2 class="font-semibold text-neutral-100">Set up the virtual mic (one time)</h2>
+						<p class="mt-1 text-sm text-neutral-400 max-w-2xl">
+							Orvo sends your voice and your sounds into a virtual mic that Discord, OBS and games can pick. It uses the free <strong class="text-neutral-200"
+								>VB-Audio Virtual Cable</strong
+							>: download it, run
+							<em>VBCABLE_Setup_x64</em> as administrator, press <em>Install Driver</em>, then restart your PC. Until then, sounds still play in your headphones.
+						</p>
+					</div>
+				{/if}
 				<div class="flex gap-2 shrink-0">
-					<button
-						class="px-4 h-10 rounded-lg text-sm font-semibold text-white"
-						style="background: var(--orvo-accent)"
-						on:click={() => invoke("open_url", { url: state?.cable_url })}>Download VB-Cable</button
-					>
+					{#if state.platform != "linux"}
+						<button
+							class="px-4 h-10 rounded-lg text-sm font-semibold text-white"
+							style="background: var(--orvo-accent)"
+							on:click={() => invoke("open_url", { url: state?.cable_url })}>Download VB-Cable</button
+						>
+					{/if}
 					<button
 						class="flex items-center gap-1.5 px-4 h-10 rounded-lg text-sm text-neutral-200 bg-neutral-800 border border-neutral-600 hover:bg-neutral-700"
 						on:click={() => invoke("sb_refresh").then(() => setTimeout(refreshSoundboard, 500))}
@@ -306,9 +319,9 @@
 						</label>
 					</div>
 					{#if ready}
-						<p class="text-sm text-neutral-300">In Discord, OBS or a game, choose the mic <strong class="text-neutral-100">"CABLE Output"</strong>.</p>
+						<p class="text-sm text-neutral-300">In Discord, OBS or a game, choose the mic <strong class="text-neutral-100">"{state.mic_label}"</strong>.</p>
 					{:else}
-						<p class="text-sm text-neutral-400">Not set up yet: see above.</p>
+						<p class="text-sm text-neutral-400">{state.platform == "linux" ? "Not available: see above." : "Not set up yet: see above."}</p>
 					{/if}
 					<div class="flex flex-col gap-1">
 						<div class="flex justify-between text-xs text-neutral-400"><span>Sounds: what others hear</span><span>{pct(config.sound_gain)}%</span></div>

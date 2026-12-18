@@ -36,7 +36,7 @@ static void drain(void) {
         if (calStep >= 0) { if (i == 0 && p) cal_confirm(); continue; }
         if (i < IN_DIAL1) out("K%d %d\n", i + 1, p ? 1 : 0); else out("DP%d %d\n", i - IN_DIAL1 + 1, p ? 1 : 0);
         if (idle) continue;
-        if (i < N_KEYS) push_box(i); else if (i < IN_DIAL1) push_pagekey(i - IN_PAGE_L); else push_dial(i - IN_DIAL1); }
+        if (i < N_KEYS) push_box(i); else if (i < IN_DIAL1) push_pagekey(i - IN_PAGE_L); else show_popup(i - IN_DIAL1, sim_ms); }
 }
 static void turn(int n, int clicks) {            // one click = 4 quadrature edges
     static const uint8_t seq[4] = {3, 1, 0, 2};  // A leads
@@ -62,12 +62,20 @@ int main(void) {
     line("L12 Mute"); line("P Streaming page"); line("N1 Speakers"); line("Y1 1"); line("Y2 2"); line("G2 700"); line("M1 Volume"); line("M2 Scrub");
     for (int t = 0; t < 400; t++) { sim_ms += 3; read_sliders(sim_ms); }
     line("F");
-    key(3, true); drain(); key(IN_PAGE_R, true); drain(); key(IN_DIAL1, true); drain();
+    key(3, true); drain(); key(IN_PAGE_R, true); drain();
+    dump("main.ppm");                                   // bars only: the dials have no boxes any more
     turn(0, 3); turn(1, -2);
     printf("dial pending %d %d (want 3 -2)\n", dialPending[0], dialPending[1]);
-    dialPos[0] += dialPending[0]; dialPos[1] += dialPending[1]; push_dial(0); push_dial(1);
-    dump("main.ppm");
+    dialPos[0] += dialPending[0]; dialPos[1] += dialPending[1]; dialPending[0] = dialPending[1] = 0;
+    show_popup(1, sim_ms); dump("pop_turn.ppm");        // dial 2 "Scrub": no level, the dot goes round
+    line("Q1 640"); show_popup(0, sim_ms); dump("pop_level.ppm");   // dial 1 "Volume" at 64 %
+    key(IN_DIAL1, true); drain(); dump("pop_pushed.ppm");
+    line("M1 Master volume"); dump("pop_long_name.ppm");
     key(3, false); key(IN_PAGE_R, false); key(IN_DIAL1, false); drain();
+    printf("card showing for dial %d (want 0)\n", popDial);
+    sim_adc[4] = 2600; for (int t = 0; t < 100; t++) { sim_ms += 3; read_sliders(sim_ms); }
+    printf("card after a slider moved: %d (want -1)\n", popDial);
+    dump("after_slider.ppm");
     line("A 1"); line("E1"); line("F");                 // slide
     line("C2"); dump("cal.ppm");
     int pts[5] = {300, 900, 2000, 3100, 3900};

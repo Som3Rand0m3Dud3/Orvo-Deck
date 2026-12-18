@@ -17,14 +17,14 @@
 				"desktopTemplate": "bundle/opendeck.desktop",
 				"files": {
 					"/etc/udev/rules.d/40-streamdeck.rules": "bundle/40-streamdeck.rules",
-					"/usr/share/metainfo/opendeck.metainfo.xml": "bundle/opendeck.metainfo.xml"
+					"/usr/share/metainfo/com.orvo.studio.metainfo.xml": "bundle/opendeck.metainfo.xml"
 				}
 			},
 			"rpm": {
 				"desktopTemplate": "bundle/opendeck.desktop",
 				"files": {
 					"/etc/udev/rules.d/40-streamdeck.rules": "bundle/40-streamdeck.rules",
-					"/usr/share/metainfo/opendeck.metainfo.xml": "bundle/opendeck.metainfo.xml"
+					"/usr/share/metainfo/com.orvo.studio.metainfo.xml": "bundle/opendeck.metainfo.xml"
 				}
 			}
 		},

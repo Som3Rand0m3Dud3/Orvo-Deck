@@ -20,6 +20,18 @@ try {
 
 await copy("assets", outDir);
 
+// The built-in plugin always carries the app's own version. Orvo Studio replaces its installed
+// copy whenever that number differs, so an app update can never leave an older plugin behind.
+{
+	const cargo = await Deno.readTextFile(join("..", "..", "src-tauri", "Cargo.toml"));
+	const version = cargo.match(/^version = "(.+)"/m)?.[1];
+	if (!version) throw new Error("app version not found in src-tauri/Cargo.toml");
+	const manifestPath = join(outDir, "manifest.json");
+	const manifest = JSON.parse(await Deno.readTextFile(manifestPath));
+	manifest.Version = version;
+	await Deno.writeTextFile(manifestPath, JSON.stringify(manifest, null, "\t") + "\n");
+}
+
 let goos = "linux";
 let output = "ninedeck-linux";
 if (target.includes("windows")) {

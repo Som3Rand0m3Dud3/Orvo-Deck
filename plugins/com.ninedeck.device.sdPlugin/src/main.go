@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"io/fs"
 	"path/filepath"
 	"runtime"
@@ -648,12 +647,20 @@ func sendDialNames(p *pad) {
 		if name == "" {
 			name = fmt.Sprintf("Dial %d", d+1)
 		}
-		if len(name) > 10 {
-			name = strings.TrimSpace(name[:10])
+		if len(name) > 15 {
+			name = strings.TrimSpace(name[:15])
 		}
 		if p.dialSet[d] != name {
 			p.dialSet[d] = name
 			p.write(fmt.Sprintf("M%d %s", d+1, name))
+			// the pad's dial card shows a level only for actions that have one
+			level := -1
+			if a := slActionFor(p.id, pos); a != nil {
+				if lvl, ok := levelOf(a); ok {
+					level = int(lvl*1000 + 0.5)
+				}
+			}
+			p.write(fmt.Sprintf("Q%d %d", d+1, level))
 		}
 	}
 }
@@ -1035,7 +1042,7 @@ func renumber(v any, oldPos, newPos int) {
 
 // The newest firmware ships next to this plugin as firmware/ninedeck-fw.uf2.
 const latestJigFirmware = "0.9.6"
-const latestM1Firmware = "1.0.1"
+const latestM1Firmware = "1.0.2"
 
 var (
 	modelMu sync.Mutex
@@ -1144,20 +1151,36 @@ func updateFirmware(device string) {
 		}
 	}
 
-	drive := ""
-	for i := 0; i < 40 && drive == ""; i++ {
+	// Windows and macOS open the drive by themselves within a few seconds. On Linux the plugin
+	// opens it, and keeps trying for a minute so the user can also just click the drive.
+	drive, tries := "", 40
+	if runtime.GOOS == "linux" {
+		tries = 120
+	}
+	for i := 0; i < tries && drive == ""; i++ {
 		time.Sleep(500 * time.Millisecond)
 		drive = findUF2Drive(wantChip)
 		if drive == "" && runtime.GOOS == "linux" && i >= 3 && i%4 == 3 {
-			mountUF2Drive(wantChip) // many Linux desktops don't open a new USB drive by themselves
+			if mounted, err := mountUF2Drive(wantChip); err != nil {
+				log.Println("update drive not opened yet:", err)
+			} else if mounted != "" && uf2DriveMatches(mounted, wantChip) {
+				drive = mounted
+			}
+			if drive == "" && i == 19 {
+				sendStatus(device, p.fw, "updating", "Waiting for the pad's update drive… If nothing happens, click the "+wantChip+" drive in your file manager.")
+			}
 		}
 	}
 	if drive == "" {
-		fail(p.fw, "The pad did not show up as an update drive. Hold BOOTSEL while plugging it in, then try again.")
+		if runtime.GOOS == "linux" {
+			fail(p.fw, "The pad's update drive could not be opened. Unplug the pad and plug it back in, then try again.")
+		} else {
+			fail(p.fw, "The pad did not show up as an update drive. Hold BOOTSEL while plugging it in, then try again.")
+		}
 		return
 	}
 	sendStatus(device, p.fw, "updating", "Installing firmware v"+latest+"…")
-	if err := os.WriteFile(filepath.Join(drive, "ORVO.UF2"), image, 0o644); err != nil {
+	if err := writeFirmware(filepath.Join(drive, "ORVO.UF2"), image); err != nil {
 		fail(p.fw, "Could not copy the firmware to the pad: "+err.Error())
 		return
 	}
@@ -1174,19 +1197,34 @@ func updateFirmware(device string) {
 	}()
 }
 
-// mountUF2Drive asks the desktop to open the update drive (Linux), so its files can be reached.
-func mountUF2Drive(chip string) {
-	label := "RPI-RP2"
-	if chip == "RP2350" {
-		label = "RP2350"
+// writeFirmware copies the firmware onto the update drive and makes sure it really goes out
+// now: Linux otherwise keeps it in memory for up to half a minute. The pad restarts the moment
+// it has the last block, so the drive vanishing during the final flush is expected.
+func writeFirmware(path string, image []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
 	}
-	dev := "/dev/disk/by-label/" + label
-	if !fileExists(dev) {
-		return
+	if _, err := f.Write(image); err != nil {
+		f.Close()
+		return err
 	}
-	if err := exec.Command("udisksctl", "mount", "-b", dev).Run(); err != nil {
-		log.Println("could not mount the update drive:", err)
+	if err := f.Sync(); err != nil {
+		log.Println("firmware flush ended early (normal when the pad restarts):", err)
 	}
+	if err := f.Close(); err != nil {
+		log.Println("firmware file close:", err)
+	}
+	return nil
+}
+
+// uf2DriveMatches tells whether the folder is the update drive of the wanted chip.
+func uf2DriveMatches(dir, chip string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, "INFO_UF2.TXT"))
+	if err != nil || !(strings.Contains(string(b), "RP2") || strings.Contains(string(b), "UF2 Bootloader")) {
+		return false
+	}
+	return strings.Contains(string(b), "RP2350") == (chip == "RP2350")
 }
 
 // findUF2Drive looks for the Raspberry Pi update drive (it holds INFO_UF2.TXT) of the right chip,

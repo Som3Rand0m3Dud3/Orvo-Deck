@@ -2,7 +2,8 @@
 
 ## OrvoM1 — the Orvo M1 (RP2350B main board)
 
-Pico SDK (C). 12 keys, 2 page keys, 2 dials, 2 sliders, 240x320 screen. The serial commands are
+Pico SDK (C). 12 keys, 2 page keys, 2 dials, 2 sliders, 240x320 screen. The dials have no boxes on the
+screen: while one is turned or pushed, a card covers the slider bars and shows what it controls. The serial commands are
 listed at the top of `OrvoM1/main.c`.
 
 Build (Pico SDK 2.1+, `arm-none-eabi-gcc`):

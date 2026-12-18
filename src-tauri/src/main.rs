@@ -455,6 +455,8 @@ async fn main() {
 
 	app.run(|app, event| {
 		if let tauri::RunEvent::Exit = event {
+			// leave the system's audio as it was found
+			soundboard::shutdown();
 			futures::executor::block_on(async {
 				let device_ids = shared::DEVICES.iter().filter(|entry| !entry.id.starts_with("sd-")).map(|entry| entry.id.clone()).collect::<Vec<_>>();
 				for id in device_ids {

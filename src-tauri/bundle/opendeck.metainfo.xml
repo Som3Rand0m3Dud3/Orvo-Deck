@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-	<id>opendeck</id>
+	<id>com.orvo.studio</id>
 
-	<name>OpenDeck</name>
-	<summary>Use stream controllers</summary>
+	<name>Orvo Studio</name>
+	<summary>Control app for Orvo macro pads and stream controllers</summary>
 	<developer id="me.amankhanna"><name>Aman Khanna</name></developer>
-	<launchable type="desktop-id">opendeck.desktop</launchable>
+	<launchable type="desktop-id">orvo-studio.desktop</launchable>
 
 	<url type="vcs-browser">https://github.com/nekename/OpenDeck</url>
 	<url type="homepage">https://github.com/nekename/OpenDeck</url>

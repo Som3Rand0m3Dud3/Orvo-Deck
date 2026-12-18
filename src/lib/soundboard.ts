@@ -254,6 +254,9 @@ export type SoundboardState = {
 	playing: string[];
 	cable_installed: boolean;
 	cable_url: string;
+	/** The mic other apps choose: "CABLE Output" on Windows, "Orvo Mic" on Linux. */
+	mic_label: string;
+	platform: string;
 	voice_presets: VoicePreset[];
 };
 

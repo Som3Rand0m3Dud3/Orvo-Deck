@@ -9,6 +9,8 @@ pub mod decode;
 pub mod effects;
 pub mod engine;
 pub mod fx;
+#[cfg(target_os = "linux")]
+pub mod linux_audio;
 pub mod online;
 pub mod pcaudio;
 pub mod pth;
@@ -315,6 +317,16 @@ fn restart(st: &mut State) {
 	apply_levels(st);
 }
 
+/// Called when Orvo Studio closes: stops the audio and removes what it added to the system.
+pub fn shutdown() {
+	if let Ok(st) = STATE.try_lock()
+		&& let Some(engine) = &st.engine
+	{
+		engine.stop();
+	}
+	engine::cleanup();
+}
+
 /// Called once at start-up: only opens the audio if the user has set up the soundboard.
 pub fn init() {
 	let mut st = STATE.lock().unwrap();
@@ -618,6 +630,10 @@ pub struct SoundboardState {
 	playing: Vec<String>,
 	cable_installed: bool,
 	cable_url: &'static str,
+	/// The mic other apps should choose ("CABLE Output" on Windows, "Orvo Mic" on Linux).
+	mic_label: &'static str,
+	/// "windows", "linux" or "macos": the virtual mic is set up differently on each.
+	platform: &'static str,
 	voice_presets: Vec<serde_json::Value>,
 }
 
@@ -626,7 +642,7 @@ pub fn sb_state() -> SoundboardState {
 	let mut st = STATE.lock().unwrap();
 	load(&mut st);
 	let (inputs, outputs) = engine::device_names();
-	let cable_installed = outputs.iter().any(|n| engine::is_cable_input(n));
+	let cable_installed = engine::virtual_mic_available(&outputs);
 	let (status, playing) = match &st.engine {
 		Some(e) => (e.status.lock().unwrap().clone(), e.playing.lock().unwrap().keys().cloned().collect()),
 		None => (EngineStatus::default(), Vec::new()),
@@ -640,6 +656,8 @@ pub fn sb_state() -> SoundboardState {
 		playing,
 		cable_installed,
 		cable_url: CABLE_URL,
+		mic_label: engine::VIRTUAL_MIC_LABEL,
+		platform: std::env::consts::OS,
 		voice_presets: effects::VOICE_PRESETS
 			.iter()
 			.map(|p| serde_json::json!({ "id": p.id, "name": p.name, "hint": p.hint, "chain": (p.chain)() }))

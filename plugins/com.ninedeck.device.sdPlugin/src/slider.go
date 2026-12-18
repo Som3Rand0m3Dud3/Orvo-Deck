@@ -408,6 +408,7 @@ func dialTurned(p *pad, d, steps int) {
 				lvl = 1
 			}
 			applyLevel(a, lvl)
+			p.write(fmt.Sprintf("Q%d %d", d+1, int(lvl*1000+0.5))) // shown on the pad's dial card
 			return
 		}
 	}
