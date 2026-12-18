@@ -91,9 +91,13 @@
 			{/if}
 		</div>
 		{#if status.state == "updating"}
-			<p class="mt-2 text-xs text-neutral-300 animate-pulse">{status.message}</p>
+			<div class="mt-2 h-1.5 rounded-full bg-neutral-700 overflow-hidden"><div class="orvo-sheen h-full w-full rounded-full" style="background: var(--orvo-accent); opacity: 0.55"></div></div>
+			<p class="mt-1 text-xs text-neutral-300">{status.message}</p>
 		{:else if status.state == "done"}
-			<p class="mt-2 text-xs text-emerald-400">{status.message}</p>
+			<p class="flex items-center gap-1.5 mt-2 text-xs text-emerald-400">
+				<svg class="orvo-check shrink-0" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" /></svg>
+				{status.message}
+			</p>
 		{:else if status.state == "error"}
 			<p class="mt-2 text-xs text-red-400">{status.message}</p>
 		{/if}

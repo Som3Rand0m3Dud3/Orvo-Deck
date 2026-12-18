@@ -261,7 +261,9 @@ export type SoundboardState = {
 };
 
 /** Which page the main window shows: the pad's keys or the soundboard. */
-export const appView: Writable<"pad" | "soundboard" | "mixer" | "voices"> = writable("pad");
+export const appView: Writable<"pad" | "soundboard" | "mixer"> = writable("pad");
+// The Mixer's "Your voice" panel: the voice changer, AI voices, or your own effects chain.
+export const mixerVoiceTab: Writable<"voices" | "ai" | "effects"> = writable("voices");
 export const soundboard: Writable<SoundboardState | null> = writable(null);
 
 let pending: Promise<void> | null = null;

@@ -223,3 +223,112 @@ input[type="color"] {
 .plugin-readme .markdown-alert-caution > .markdown-alert-title {
 	color: #e5534b;
 }
+
+/* ---------- Orvo motion ---------- */
+:root {
+	--orvo-ease: cubic-bezier(0.65, 0, 0.35, 1);
+	--orvo-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+	--orvo-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+/* Buttons give a little when pressed. */
+button:not(:disabled):active {
+	scale: 0.97;
+}
+button {
+	transition-property: color, background-color, border-color, opacity, scale, filter;
+	transition-duration: 110ms;
+	transition-timing-function: ease-out;
+}
+/* Pop-ups and menus grow in from 96 %. */
+@keyframes orvo-pop {
+	from {
+		opacity: 0;
+		scale: 0.96;
+	}
+}
+.orvo-pop {
+	animation: orvo-pop 130ms var(--orvo-ease-out);
+}
+@keyframes orvo-fade {
+	from {
+		opacity: 0;
+	}
+}
+.orvo-fade {
+	animation: orvo-fade 150ms ease-out;
+}
+/* A box whose action just landed. */
+@keyframes orvo-land {
+	0% {
+		scale: 0.82;
+		opacity: 0.4;
+	}
+	60% {
+		scale: 1.05;
+		opacity: 1;
+	}
+}
+.orvo-land {
+	animation: orvo-land 260ms var(--orvo-ease-out);
+}
+/* Soft grey shapes while something loads. */
+@keyframes orvo-skeleton {
+	50% {
+		opacity: 0.45;
+	}
+}
+.orvo-skeleton {
+	border-radius: 0.75rem;
+	background: var(--color-neutral-800);
+	animation: orvo-skeleton 1.3s ease-in-out infinite;
+}
+/* A sheen moving along a progress bar. */
+@keyframes orvo-sheen {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(350%);
+	}
+}
+.orvo-sheen {
+	position: relative;
+	overflow: hidden;
+}
+.orvo-sheen::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	width: 40%;
+	background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.45), transparent);
+	animation: orvo-sheen 1.4s linear infinite;
+}
+/* A tick that draws itself. */
+@keyframes orvo-draw {
+	from {
+		stroke-dashoffset: 24;
+	}
+}
+.orvo-check path {
+	stroke-dasharray: 24;
+	animation: orvo-draw 380ms var(--orvo-ease-out) 80ms backwards;
+}
+@keyframes orvo-ping {
+	from {
+		box-shadow: 0 0 0 0 rgb(52 211 153 / 0.7);
+	}
+	to {
+		box-shadow: 0 0 0 10px rgb(52 211 153 / 0);
+	}
+}
+.orvo-ping {
+	animation: orvo-ping 900ms ease-out;
+}
+/* "Reduce motion": everything arrives at once. */
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+	animation-duration: 0.001ms !important;
+	animation-iteration-count: 1 !important;
+	transition-duration: 0.001ms !important;
+}

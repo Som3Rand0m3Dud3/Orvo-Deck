@@ -26,13 +26,16 @@
 			closeDialog(true);
 		}
 	}
+	import { pop } from "$lib/motion";
+	import { fade } from "svelte/transition";
 </script>
 
 <svelte:window on:keydown|capture={key} />
 
 {#if $openDialog}
-	<div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 backdrop-blur-[2px]" role="presentation" on:click|self={() => closeDialog(false)}>
+	<div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 backdrop-blur-[2px]" role="presentation" on:click|self={() => closeDialog(false)} transition:fade={{ duration: 120 }}>
 		<div
+			transition:pop
 			class="w-[420px] max-w-[90vw] rounded-2xl bg-neutral-800 border border-neutral-700 shadow-2xl p-5"
 			role="alertdialog"
 			aria-modal="true"

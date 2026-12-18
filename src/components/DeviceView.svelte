@@ -19,6 +19,8 @@
 	import { finishSoundKey, plainAction } from "$lib/soundboard";
 	import { drag, dropTarget, onDrop, type DragPayload, type DropTarget } from "$lib/drag";
 	import { pushUndo } from "$lib/undo";
+	import { EASE, EASE_OUT, MED, play, quietLanding } from "$lib/motion";
+	import { fade } from "svelte/transition";
 
 	export let device: DeviceInfo;
 	export let profile: Profile;
@@ -61,10 +63,26 @@
 		}
 		const source = payload.source;
 		const swap = async () => {
+			// Where the two boxes are now, so each can be seen travelling to the other's place.
+			const boxOf = (c: Context) => padEl?.querySelector<HTMLElement>(`[data-orvo-box="${c.controller}.${c.position}"]`);
+			const [elA, elB] = [boxOf(source), boxOf(destination)];
+			const [rectA, rectB] = [elA?.getBoundingClientRect(), elB?.getBoundingClientRect()];
 			const result: [ActionInstance | null, ActionInstance | null] | null = await invoke("swap_instances", { a: source, b: destination });
 			if (!result) return false;
+			quietLanding();
 			setSlot(source, result[0]);
 			setSlot(destination, result[1]);
+			if (rectA && rectB) {
+				const dx = (rectB.left - rectA.left) / padZoom;
+				const dy = (rectB.top - rectA.top) / padZoom;
+				for (const [el, held, x, y] of [[elA, result[0], dx, dy], [elB, result[1], -dx, -dy]] as [HTMLElement | null | undefined, ActionInstance | null, number, number][]) {
+					if (!el || !held) continue;
+					el.style.zIndex = "5";
+					const moving = play(el, { translate: [`${x}px ${y}px`, "0px 0px"] }, 260, EASE);
+					if (moving) moving.onfinish = () => (el.style.zIndex = "");
+					else el.style.zIndex = "";
+				}
+			}
 			return true;
 		};
 		const wasInspected = $inspectedInstance == contextKey(source);
@@ -146,8 +164,12 @@
 		const side = dialSideOf(context);
 		if (side) dialMode[side[0]] = side[1];
 	}
-	function toggleDial(i: number) {
+	async function toggleDial(i: number, box?: HTMLElement | null) {
+		// the box turns over like a card: edge-on, swap what it shows, face-on again
+		const half = play(box, [{ transform: "perspective(500px) rotateY(0deg)" }, { transform: "perspective(500px) rotateY(88deg)" }], 110, "ease-in");
+		if (half) await half.finished.catch(() => {});
 		dialMode[i] = dialMode[i] == "click" ? "turn" : "click";
+		play(box, [{ transform: "perspective(500px) rotateY(-88deg)" }, { transform: "perspective(500px) rotateY(0deg)" }], 150, EASE_OUT);
 		// keep the right panel on what the box shows now
 		const context = dialMode[i] == "click" ? dialClick(i) : dialTurn(i);
 		const held = slotAt(context);
@@ -246,6 +268,34 @@
 			? Math.max(0.5, Math.min(1, (availableHeight - 40) / naturalHeight, (availableWidth - 56) / naturalWidth))
 			: 1;
 
+	// Changing page slides the keys in from the side the new page is on, like the pad's screen.
+	let padEl: HTMLElement;
+	let keysEl: HTMLElement;
+	let shownPage = "";
+	let shownIndex = 0;
+	$: if (profile.id != shownPage) {
+		if (shownPage && keysEl) {
+			quietLanding();
+			let step = pageIndex - shownIndex;
+			if (pages.length > 2 && Math.abs(step) == pages.length - 1) step = -step; // wrapped round
+			const from = (Math.sign(step) || 1) * 46;
+			play(keysEl, [{ translate: `${from}px 0px`, opacity: 0.2 }, { translate: "0px 0px", opacity: 1 }], MED, EASE_OUT);
+		}
+		shownPage = profile.id;
+		shownIndex = pageIndex;
+	}
+
+	// The pad is resized to fit when the actions panel opens or closes. The new size applies at
+	// once (one layout pass), and the pad glides to it instead of jumping.
+	let zoomEl: HTMLElement;
+	let lastZoom = 0;
+	$: {
+		if (lastZoom && zoomEl && Math.abs(padZoom - lastZoom) / lastZoom > 0.04) {
+			play(zoomEl, [{ transform: `scale(${lastZoom / padZoom})` }, { transform: "none" }], MED, EASE);
+		}
+		lastZoom = padZoom;
+	}
+
 	function flatIndexFromRowCol(row: number, col: number): number {
 		let index = 0;
 		for (let r = 0; r < row; r++) index += gridRowLengths[r];
@@ -335,14 +385,14 @@
 		on:keydown|capture={handleGridKeydown}
 		on:focusin={handleGridFocusin}
 	>
-		<div class="flex flex-col" class:items-center={device.columns <= 9} style={`zoom: ${padZoom}; --orvo-zoom: ${padZoom}`}>
+		<div bind:this={zoomEl} class="flex flex-col" class:items-center={device.columns <= 9} style={`zoom: ${padZoom}; --orvo-zoom: ${padZoom}`} in:fade={{ duration: 220 }}>
 		<div class="flex items-baseline gap-3 mb-5 flex-wrap" style={`max-width: ${Math.max(keypadRowWidth, 440) + 48}px; width: 100%`}>
 			<h1 class="m-0 text-2xl font-bold tracking-tight text-neutral-100">{pageName(profile.id)}</h1>
 			<span class="text-sm text-neutral-400">Page {pageIndex + 1} of {Math.max(pages.length, 1)} · click a box to edit it</span>
 		</div>
-		<div class="p-5 rounded-3xl bg-neutral-900 border border-neutral-700" style="box-shadow: var(--orvo-shadow)">
+		<div bind:this={padEl} class="p-5 rounded-3xl bg-neutral-900 border border-neutral-700" style="box-shadow: var(--orvo-shadow)">
 		<div class="flex flex-row items-start gap-6">
-		<div class="flex flex-col" role="rowgroup">
+		<div bind:this={keysEl} class="flex flex-col" role="rowgroup">
 			{#each { length: device.rows } as _, r}
 				<div class="flex flex-row" role="row">
 					{#each { length: device.columns } as _, c}
@@ -454,7 +504,7 @@
 									class="absolute top-1 right-1 z-10 flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-semibold bg-neutral-900 border border-neutral-600 text-neutral-200 hover:border-blue-500 transition-colors"
 									title={dialMode[i] == "click" ? "Showing what pushing the dial does. Click to show what turning it does." : "Showing what turning the dial does. Click to show what pushing it does."}
 									aria-label="Dial {i + 1}: showing {dialMode[i] == 'click' ? 'push button' : 'turn'}. Switch."
-									on:click|stopPropagation={() => toggleDial(i)}
+									on:click|stopPropagation={(e) => toggleDial(i, e.currentTarget.parentElement)}
 								>
 									{#if dialMode[i] == "click"}<HandTap size="13" weight="bold" />Click{:else}<ArrowsClockwise size="13" weight="bold" />Turn{/if}
 								</button>

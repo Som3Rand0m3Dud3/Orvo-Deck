@@ -15,6 +15,7 @@
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
 	import { ask, message } from "$lib/dialog";
+	import { motionChoice, type MotionChoice } from "$lib/motion";
 
 	type Release = { tag: string; version: string; name: string; notes: string; date: string; page: string; installer: string | null; newer: boolean; current: boolean; prerelease: boolean };
 	let releases: Release[] | null = null;
@@ -171,6 +172,7 @@
 	} else if (!showPopup) wasOpen = false;
 
 	let theme = document.documentElement.dataset.theme == "light" ? "light" : "dark";
+	const MOTION: [MotionChoice, string][] = [["system", "Same as my computer"], ["on", "On"], ["off", "Reduced"]];
 	function setTheme(value: "dark" | "light") {
 		theme = value;
 		document.documentElement.dataset.theme = value;
@@ -237,6 +239,15 @@
 		<div role="group" aria-label="Appearance" class="flex gap-1 p-1 rounded-xl bg-neutral-700">
 			<button class="px-4 h-9 rounded-lg text-sm" class:bg-neutral-900={theme == "dark"} class:text-neutral-100={theme == "dark"} on:click={() => setTheme("dark")}>Dark</button>
 			<button class="px-4 h-9 rounded-lg text-sm" class:bg-neutral-900={theme == "light"} class:text-neutral-100={theme == "light"} on:click={() => setTheme("light")}>Light</button>
+		</div>
+	</div>
+
+	<div class="flex flex-row items-center mx-2 mb-3 space-x-3">
+		<span class="text-neutral-400" title="Slides, fades and other movement in the app">Animations:</span>
+		<div role="group" aria-label="Animations" class="flex gap-1 p-1 rounded-xl bg-neutral-700">
+			{#each MOTION as [id, label]}
+				<button class="px-4 h-9 rounded-lg text-sm" class:bg-neutral-900={$motionChoice == id} class:text-neutral-100={$motionChoice == id} on:click={() => motionChoice.set(id)}>{label}</button>
+			{/each}
 		</div>
 	</div>
 
@@ -409,7 +420,7 @@
 			{#if updateState == "installing"}
 				{@const p = $updateProgress}
 				<div class="mt-2 h-1.5 rounded-full bg-neutral-700 overflow-hidden">
-					<div class="h-full rounded-full transition-[width] duration-200" style={`width: ${p?.total ? Math.min(100, (p.done / p.total) * 100) : 0}%; background: var(--orvo-accent)`}></div>
+					<div class="orvo-sheen h-full rounded-full transition-[width] duration-200" style={`width: ${p?.total ? Math.min(100, (p.done / p.total) * 100) : 0}%; background: var(--orvo-accent)`}></div>
 				</div>
 				<p class="mt-1 text-xs text-neutral-400 tabular-nums">{p ? (p.total && p.done >= p.total ? "Checking and installing…" : progressText(p)) : "Starting download…"}</p>
 			{/if}

@@ -16,6 +16,7 @@
 	import { CanvasLock, renderImage, wantsVolumeBadge } from "$lib/rendererHelper";
 	import { settings } from "$lib/settings";
 	import { drag, dropTarget, pressToDrag, verdictForBox } from "$lib/drag";
+	import { landingQuiet } from "$lib/motion";
 	import { getWebserverUrl } from "$lib/ports";
 
 	import { invoke } from "@tauri-apps/api/core";
@@ -31,9 +32,17 @@
 	export let inslot: ActionInstance | null;
 	let slot: ActionInstance | null;
 	let lastInslot: ActionInstance | null | undefined;
+	let landed = false;
+	let lastPage: string | undefined;
 	const update = (inslot: ActionInstance | null) => {
 		if (inslot === lastInslot) return;
 		if (inslot && context && inslot.context.split(".")[0] != context.device) return;
+		// an action put on an empty box lands with a small pop (not when the whole page changes)
+		if (active && inslot && lastInslot === null && lastPage == context?.profile && !landingQuiet()) {
+			landed = true;
+			setTimeout(() => (landed = false), 300);
+		}
+		lastPage = context?.profile;
 		lastInslot = inslot;
 		slot = inslot;
 	};
@@ -277,12 +286,15 @@
 <div
 	class="group relative transition-opacity"
 	class:opacity-40={draggingThis}
+	class:orvo-land={landed}
+	data-orvo-box={context ? `${context.controller}.${context.position}` : undefined}
 	style={`transform: scale(${(112 /* desired inner size */ / size) * scale});`}
 	use:dropTarget={active && context && ownDrop ? { kind: "box", context, occupied: !!slot } : null}
 >
 	<canvas
 		bind:this={canvas}
-		class="relative border-3 border-neutral-700 rounded-3xl outline-none outline-offset-2 outline-blue-500"
+		class="key-face relative border-3 border-neutral-700 rounded-3xl outline-none outline-offset-2 outline-blue-500"
+		class:key-down={pressed && active}
 		style={`margin: ${-((size + 3 * 2 /* border */ - 132) /* desired outer size */ / 2)}px;`}
 		class:outline-solid={active && ((slot && $inspectedInstance == slot.context) || (context && $inspectedInstance == context))}
 		class:rounded-full!={context?.controller == "Encoder" && !square}
@@ -337,7 +349,7 @@
 	<div
 		bind:this={contextMenuEl}
 		use:toBody
-		class="fixed w-40 font-semibold text-sm text-neutral-300 bg-neutral-800 border border-neutral-600 rounded-lg shadow-xl z-[60] overflow-hidden"
+		class="orvo-pop origin-top-left fixed w-40 font-semibold text-sm text-neutral-300 bg-neutral-800 border border-neutral-600 rounded-lg shadow-xl z-[60] overflow-hidden"
 		style={`left: ${$openContextMenu.x}px; top: ${$openContextMenu.y}px;`}
 		role="menu"
 	>
@@ -389,6 +401,19 @@
 	}
 	.menu-item + .menu-item {
 		border-top: 1px solid var(--color-neutral-600, #525252);
+	}
+	/* Pressed on the real pad: the box dips and glows, and springs back on release. */
+	.key-face {
+		transition:
+			scale 200ms var(--orvo-spring),
+			box-shadow 260ms ease-out;
+	}
+	.key-face.key-down {
+		scale: 0.93;
+		box-shadow: 0 0 0 3px var(--orvo-accent), 0 0 22px 2px color-mix(in srgb, var(--orvo-accent) 55%, transparent);
+		transition:
+			scale 60ms ease-out,
+			box-shadow 60ms ease-out;
 	}
 	.drop-mark {
 		margin: -4px;

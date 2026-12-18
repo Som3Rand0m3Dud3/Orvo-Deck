@@ -16,6 +16,7 @@
 		EFFECTS,
 		MIC_PRESETS,
 		appView,
+		mixerVoiceTab,
 		formatParam,
 		newEffect,
 		paramValue,
@@ -30,6 +31,8 @@
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { onDestroy, onMount } from "svelte";
+	import Fader from "./Fader.svelte";
+	import VoicesView from "./VoicesView.svelte";
 
 	type StripId = "voice" | "sound" | "pc" | "out";
 	let selected: StripId = "voice";
@@ -52,6 +55,43 @@
 	const timer = setInterval(async () => {
 		meter = await invoke<Meter>("sb_meter").catch(() => meter);
 	}, 60);
+	// What the meters show: a level jumps up at once and falls back smoothly, like real audio
+	// gear, and a small mark holds each strip's recent peak for a moment.
+	const FALL_DB_PER_S = 36;
+	const HOLD_MS = 900;
+	let shown: { [id: string]: number } = {};
+	let peaks: { [id: string]: { db: number; at: number } } = {};
+	let frame = 0;
+	let lastFrame = performance.now();
+	function animateMeters(now: number) {
+		const dt = Math.min(0.1, (now - lastFrame) / 1000);
+		lastFrame = now;
+		let changed = false;
+		for (const strip of strips ?? []) {
+			const target = strip.db;
+			const was = shown[strip.id] ?? -120;
+			const next = target >= was ? target : Math.max(target, was - FALL_DB_PER_S * dt);
+			if (Math.abs(next - was) > 0.05) {
+				shown[strip.id] = next;
+				changed = true;
+			}
+			const peak = peaks[strip.id] ?? { db: -120, at: 0 };
+			if (next >= peak.db) {
+				peaks[strip.id] = { db: next, at: now };
+				changed = true;
+			} else if (now - peak.at > HOLD_MS && peak.db > -120) {
+				peaks[strip.id] = { db: Math.max(next, peak.db - FALL_DB_PER_S * 0.6 * dt), at: peak.at };
+				changed = true;
+			}
+		}
+		if (changed) {
+			shown = shown;
+			peaks = peaks;
+		}
+		frame = requestAnimationFrame(animateMeters);
+	}
+	onMount(() => (frame = requestAnimationFrame(animateMeters)));
+	onDestroy(() => cancelAnimationFrame(frame));
 	let listening = false;
 	onDestroy(() => {
 		clearInterval(timer);
@@ -213,7 +253,10 @@
 
 <div class="flex grow min-h-0 gap-5 p-5 overflow-auto">
 	{#if !state || !config}
-		<p class="text-neutral-400">Loading the mixer…</p>
+		<div class="flex gap-3" aria-label="Loading the mixer" role="status">
+			{#each Array(4) as _}<div class="orvo-skeleton w-44 h-[34rem]"></div>{/each}
+			<div class="orvo-skeleton w-[34rem] h-[34rem]"></div>
+		</div>
 	{:else}
 		<div class="flex flex-col gap-3 shrink-0">
 			<div class="flex items-baseline gap-2">
@@ -228,6 +271,8 @@
 			<div class="flex gap-3">
 				{#each strips as strip (strip.id)}
 					{@const on = selected == strip.id}
+					{@const level = lit(shown[strip.id] ?? -120)}
+					{@const peak = lit(peaks[strip.id]?.db ?? -120)}
 					<section
 						aria-label="{strip.name} channel"
 						class="flex flex-col gap-3 w-44 p-3.5 rounded-2xl bg-neutral-900 border transition-colors {on ? '' : 'border-neutral-700 hover:border-neutral-500'}"
@@ -277,23 +322,15 @@
 							{/if}
 						</div>
 						<div class="flex justify-center gap-3 h-72 py-1.5">
-							<div class="flex flex-col-reverse gap-[3px] w-2" aria-hidden="true">
+							<div class="flex flex-col-reverse gap-[3px] w-2.5" aria-hidden="true">
 								{#each Array(SEGS) as _, i}
-									<div class="grow rounded-sm" style="background: {i < lit(strip.db) ? (i >= SEGS - 4 ? '#F59E0B' : 'var(--orvo-accent)') : '#262B34'}"></div>
+									<div
+										class="grow rounded-sm"
+										style="background: {i < level ? (i >= SEGS - 4 ? '#F59E0B' : 'var(--orvo-accent)') : i == peak - 1 && peak > 1 ? (i >= SEGS - 4 ? '#F59E0B' : '#A9C4FF') : '#262B34'}"
+									></div>
 								{/each}
 							</div>
-							<input
-								type="range"
-								min="0"
-								max="2"
-								step="0.01"
-								value={strip.gain}
-								aria-label="{strip.name} volume"
-								class="fader"
-								on:input={(e) => updateConfig({ [strip.gainKey]: +e.currentTarget.value })}
-								on:dblclick={() => updateConfig({ [strip.gainKey]: 1 })}
-							/>
-							<div class="w-2"></div>
+							<Fader value={strip.gain} label="{strip.name} volume" onChange={(v) => updateConfig({ [strip.gainKey]: v })} />
 						</div>
 						<div class="text-center text-xl font-bold tabular-nums text-neutral-100">{pct(strip.gain)}%</div>
 						{#if strip.id == "pc"}
@@ -403,8 +440,39 @@
 				> on a slider or knob. Both are in the actions panel's Soundboard tab. Needs Windows 10 (2004) or newer.
 			</p>
 		</section>
+		{:else if selected == "voice" && $mixerVoiceTab != "effects"}
+		<!-- Your voice: the voice changer lives here, next to the strip it changes. -->
+		<section aria-label="Voices" class="orvo-fade flex flex-col grow min-w-[30rem] min-h-0 rounded-2xl bg-neutral-900 border border-neutral-700 overflow-hidden">
+			<div class="px-5 pt-5">
+			<div class="flex gap-1 p-1 self-start rounded-xl bg-neutral-800 border border-neutral-700" role="tablist" aria-label="Your voice">
+				{#each [["voices", "Voices"], ["ai", "AI voices"], ["effects", "My effects"]] as [id, label]}
+					<button
+						role="tab"
+						aria-selected={$mixerVoiceTab == id}
+						class="px-3.5 h-8 rounded-lg text-sm {$mixerVoiceTab == id ? 'bg-neutral-950 text-neutral-100' : 'text-neutral-300 hover:text-neutral-100'}"
+						on:click={() => mixerVoiceTab.set(id == "ai" || id == "effects" ? id : "voices")}>{label}</button
+					>
+				{/each}
+			</div>
+			</div>
+			{#key $mixerVoiceTab}
+				<div class="orvo-fade flex grow min-h-0"><VoicesView embedded section={$mixerVoiceTab == "ai" ? "ai" : "effects"} /></div>
+			{/key}
+		</section>
 		{:else}
-		<section aria-label="Effects" class="relative flex flex-col gap-4 grow min-w-[30rem] p-5 rounded-2xl bg-neutral-900 border border-neutral-700">
+		<section aria-label="Effects" class="orvo-fade relative flex flex-col gap-4 grow min-w-[30rem] p-5 rounded-2xl bg-neutral-900 border border-neutral-700">
+			{#if selected == "voice"}
+			<div class="flex gap-1 p-1 self-start rounded-xl bg-neutral-800 border border-neutral-700" role="tablist" aria-label="Your voice">
+				{#each [["voices", "Voices"], ["ai", "AI voices"], ["effects", "My effects"]] as [id, label]}
+					<button
+						role="tab"
+						aria-selected={$mixerVoiceTab == id}
+						class="px-3.5 h-8 rounded-lg text-sm {$mixerVoiceTab == id ? 'bg-neutral-950 text-neutral-100' : 'text-neutral-300 hover:text-neutral-100'}"
+						on:click={() => mixerVoiceTab.set(id == "ai" || id == "effects" ? id : "voices")}>{label}</button
+					>
+				{/each}
+			</div>
+			{/if}
 			<div class="flex flex-wrap items-center gap-2">
 				<div class="grow min-w-[14rem]">
 					<h2 class="text-lg font-bold text-neutral-100">{stripName} · effects</h2>
@@ -446,7 +514,7 @@
 					>
 						<img src={iconUrl(activeVoice.id, activeVoice.name, imageOf(activeVoice))} alt="" class="w-8 h-8 rounded-lg" />
 						<span class="grow">Voice changer on: <strong>{activeVoice.name}</strong>. <span class="text-neutral-300">Your effects below are paused.</span></span>
-						<button class="underline" style="color: #7FA8FF" on:click={() => appView.set("voices")}>Voices</button>
+						<button class="underline" style="color: #7FA8FF" on:click={() => mixerVoiceTab.set("voices")}>Voices</button>
 						<button class="px-3 h-8 rounded-lg text-sm text-neutral-100 bg-neutral-800 border border-neutral-600 hover:bg-neutral-700" on:click={() => pickVoice("off")}
 							>Turn off</button
 						>
@@ -599,7 +667,7 @@
 							class="h-10 px-3 rounded-lg bg-neutral-800 border border-neutral-600 text-neutral-100"
 						/>
 					</label>
-					<p class="text-xs text-neutral-500">It appears in the Voices tab, and you can put it on a pad key from the actions panel's Voices tab.</p>
+					<p class="text-xs text-neutral-500">It appears under Voices here, and you can put it on a pad key from the actions panel's Voices tab.</p>
 					<div class="flex justify-end gap-2">
 						<button type="button" class="px-3 h-9 rounded-lg text-sm text-neutral-300 hover:bg-neutral-800" on:click={() => (naming = false)}>Cancel</button>
 						<button type="submit" class="px-4 h-9 rounded-lg text-sm font-semibold text-white" style="background: var(--orvo-accent)">Save</button>
@@ -610,14 +678,3 @@
 		{/if}
 	{/if}
 </div>
-
-<style>
-	.fader {
-		writing-mode: vertical-lr;
-		direction: rtl;
-		width: 28px;
-		height: 100%;
-		margin: 0;
-		accent-color: var(--orvo-accent);
-	}
-</style>

@@ -18,7 +18,9 @@
 	onMount(() => refreshSoundboard());
 
 	// left menu: built-in voice effects, or AI voices (opens on AI when one is on)
-	let section = $soundboard?.config.voice_preset?.startsWith("ai:") ? "ai" : "effects";
+	// Inside the Mixer the section is picked by the Mixer's own tabs and the side list is hidden.
+	export let embedded = false;
+	export let section: string = $soundboard?.config.voice_preset?.startsWith("ai:") ? "ai" : "effects";
 
 	$: state = $soundboard;
 	$: config = state?.config;
@@ -89,6 +91,7 @@
 <svelte:window on:keydown={(e) => e.key == "Escape" && ((naming = false), (tweaking = null))} />
 
 <div class="flex grow min-h-0">
+	{#if !embedded}
 	<nav aria-label="Voice sections" class="flex flex-col gap-1 w-48 shrink-0 p-3 border-r border-neutral-800">
 		{#each [["effects", "Voice effects", "Pitch, echo, robot…"], ["ai", "AI voices", "Sound like someone else"]] as [key, label, sub]}
 			<button
@@ -103,12 +106,13 @@
 			</button>
 		{/each}
 	</nav>
+	{/if}
 	{#if section == "ai"}
 		<AiVoicesView />
 	{:else}
 		<div class="flex flex-col grow min-h-0 gap-5 p-5 overflow-auto">
 			{#if !state || !config}
-				<p class="text-neutral-400">Loading voices…</p>
+				<div class="grid grid-cols-4 gap-3" role="status" aria-label="Loading voices">{#each Array(8) as _}<div class="orvo-skeleton h-28"></div>{/each}</div>
 			{:else}
 				<div class="flex flex-wrap items-end gap-3">
 					<div class="grow">

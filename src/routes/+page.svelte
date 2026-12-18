@@ -25,9 +25,39 @@
 	import PropertyInspectorView from "../components/PropertyInspectorView.svelte";
 	import SettingsView from "../components/SettingsView.svelte";
 	import SoundboardView from "../components/SoundboardView.svelte";
-	import VoicesView from "../components/VoicesView.svelte";
+	import TabBar from "../components/TabBar.svelte";
+	import { EASE, pageSlide, play, replay } from "$lib/motion";
 	import MixerView from "../components/MixerView.svelte";
 	import { appView } from "$lib/soundboard";
+
+	// Which way the pages travel: toward the tab that was clicked.
+	const ORDER = ["pad", "soundboard", "mixer"];
+	let lastView = "pad";
+	let pageDir = 1;
+	$: if ($appView != lastView) {
+		pageDir = Math.sign(ORDER.indexOf($appView) - ORDER.indexOf(lastView)) || 1;
+		lastView = $appView;
+	}
+	// The pad page is only hidden, never unloaded, so it slides by hand.
+	function padPage(node: HTMLElement, state: { active: boolean; dir: number }) {
+		let active = state.active;
+		if (!active) node.style.display = "none";
+		return {
+			update(next: { active: boolean; dir: number }) {
+				if (next.active == active) return;
+				active = next.active;
+				if (active) {
+					node.style.display = "";
+					play(node, [{ opacity: 0, transform: `translateX(${next.dir * 14}%)` }, { opacity: 1, transform: "none" }], 260, EASE);
+				} else {
+					const leaving = play(node, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-next.dir * 14}%)` }], 260, EASE);
+					const hide = () => !active && (node.style.display = "none");
+					if (leaving) leaving.onfinish = hide;
+					else hide();
+				}
+			},
+		};
+	}
 
 	let devices: { [id: string]: DeviceInfo } = {};
 	let selectedDevice: string;
@@ -57,59 +87,35 @@
 		</div>
 
 		<div class="flex items-center gap-2 h-9 px-3 rounded-full bg-neutral-800 border border-neutral-700">
-			<span class="w-2 h-2 rounded-full" class:bg-emerald-400={hasDevice} class:bg-neutral-500={!hasDevice}></span>
+			{#key !!hasDevice}<span class="w-2 h-2 rounded-full" class:orvo-ping={hasDevice} class:bg-emerald-400={hasDevice} class:bg-neutral-500={!hasDevice}></span>{/key}
 			<DeviceSelector bind:devices bind:value={selectedDevice} bind:selectedProfiles bind:this={$deviceSelector} />
 			{#if !hasDevice}<span class="text-sm text-neutral-400">No device</span>{/if}
 		</div>
 
-		<div role="tablist" aria-label="Pages" class="flex gap-1 p-1 rounded-xl bg-neutral-800 border border-neutral-700">
-			<button
-				role="tab"
-				aria-selected={$appView == "pad"}
-				class="px-4 h-8 rounded-lg text-sm transition-colors {$appView == 'pad'
-					? 'bg-neutral-950 text-neutral-100'
-					: 'text-neutral-300 hover:text-neutral-100'}"
-				on:click={() => appView.set("pad")}>{(hasDevice && devices[selectedDevice]?.name) || "Orvo M1"}</button
-			>
-			<button
-				role="tab"
-				aria-selected={$appView == "soundboard"}
-				class="px-4 h-8 rounded-lg text-sm transition-colors {$appView == 'soundboard'
-					? 'bg-neutral-950 text-neutral-100'
-					: 'text-neutral-300 hover:text-neutral-100'}"
-				on:click={() => appView.set("soundboard")}>Soundboard</button
-			>
-			<button
-				role="tab"
-				aria-selected={$appView == "mixer"}
-				class="px-4 h-8 rounded-lg text-sm transition-colors {$appView == 'mixer'
-					? 'bg-neutral-950 text-neutral-100'
-					: 'text-neutral-300 hover:text-neutral-100'}"
-				on:click={() => appView.set("mixer")}>Mixer</button
-			>
-			<button
-				role="tab"
-				aria-selected={$appView == "voices"}
-				class="px-4 h-8 rounded-lg text-sm transition-colors {$appView == 'voices'
-					? 'bg-neutral-950 text-neutral-100'
-					: 'text-neutral-300 hover:text-neutral-100'}"
-				on:click={() => appView.set("voices")}>Voices</button
-			>
-		</div>
+		<TabBar
+			tabs={[
+				{ id: "pad", label: (hasDevice && devices[selectedDevice]?.name) || "Orvo M1" },
+				{ id: "soundboard", label: "Soundboard" },
+				{ id: "mixer", label: "Mixer" },
+			]}
+			value={$appView}
+			onSelect={(id) => appView.set(id == "soundboard" || id == "mixer" ? id : "pad")}
+		/>
 
 		<div class="grow"></div>
 		<PluginManager />
 		<SettingsView />
 	</header>
 
+	<!-- The pages slide sideways into each other, toward the tab that was clicked. The pad page
+	     stays loaded underneath (it keeps the pad's screen up to date). -->
+	<div class="relative grow min-h-0 overflow-hidden">
 	{#if $appView == "soundboard"}
-		<SoundboardView />
+		<div class="absolute inset-0 flex flex-col" in:pageSlide={{ dir: pageDir }} out:pageSlide={{ dir: pageDir, out: true }}><SoundboardView /></div>
 	{:else if $appView == "mixer"}
-		<MixerView />
-	{:else if $appView == "voices"}
-		<VoicesView />
+		<div class="absolute inset-0 flex flex-col" in:pageSlide={{ dir: pageDir }} out:pageSlide={{ dir: pageDir, out: true }}><MixerView /></div>
 	{/if}
-	<div class="flex flex-row grow min-h-0" class:hidden={$appView != "pad"}>
+	<div class="absolute inset-0 flex flex-row" use:padPage={{ active: $appView == "pad", dir: pageDir }}>
 		<div class="relative flex shrink-0 min-h-0" style="width: {leftWidth}px">
 			<aside class="flex flex-col w-full bg-neutral-900 border-r border-neutral-700 min-h-0">
 				<div class="p-3">
@@ -154,7 +160,7 @@
 
 		<div class="relative flex shrink-0 min-h-0" style="width: {rightWidth}px">
 			<PanelResizer bind:width={rightWidth} min={300} max={640} initial={RIGHT_DEFAULT} edge="left" storageKey="orvo-right-width" label="Resize right panel" />
-			<aside class="relative flex flex-col w-full bg-neutral-900 border-l border-neutral-700 min-h-0 overflow-auto">
+			<aside class="relative flex flex-col w-full bg-neutral-900 border-l border-neutral-700 min-h-0 overflow-auto" use:replay={$inspectedInstance}>
 				{#if hasDevice && selectedProfiles[selectedDevice]}
 					<BoxEditor bind:profile={selectedProfiles[selectedDevice]} />
 					<div class:hidden={typeof $inspectedInstance != "string"} class="flex flex-col grow border-t border-neutral-700">
@@ -166,6 +172,7 @@
 				{/if}
 			</aside>
 		</div>
+	</div>
 	</div>
 </div>
 
