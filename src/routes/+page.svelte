@@ -26,9 +26,31 @@
 	import SettingsView from "../components/SettingsView.svelte";
 	import SoundboardView from "../components/SoundboardView.svelte";
 	import TabBar from "../components/TabBar.svelte";
-	import { EASE, pageSlide, play, replay } from "$lib/motion";
+	import { EASE, gfx, lite, pageSlide, play, replay } from "$lib/motion";
+	import { ask, closeDialog } from "$lib/dialog";
+	import { invoke } from "@tauri-apps/api/core";
 	import MixerView from "../components/MixerView.svelte";
 	import { appView } from "$lib/soundboard";
+
+	// Linux: graphics-card drawing was just switched on as a trial. Keep it only if someone can
+	// see the window well enough to say so; otherwise go back to the safe way by ourselves.
+	let trialAsked = false;
+	$: if ($gfx?.trial && !trialAsked) {
+		trialAsked = true;
+		let answered = false;
+		const giveUp = setTimeout(() => !answered && closeDialog(false), 20000);
+		ask("Smooth graphics is now on.\n\nDoes everything look right? If nobody answers within 20 seconds, Orvo Studio switches it back off and restarts.", {
+			title: "Keep smooth graphics?",
+			kind: "info",
+			okLabel: "Keep it on",
+			cancelLabel: "Switch it off",
+		}).then((keep) => {
+			answered = true;
+			clearTimeout(giveUp);
+			if (keep) invoke("orvo_gfx_keep").catch(() => {});
+			else invoke("restart").catch(() => {});
+		});
+	}
 
 	// Which way the pages travel: toward the tab that was clicked.
 	const ORDER = ["pad", "soundboard", "mixer"];
@@ -48,9 +70,10 @@
 				active = next.active;
 				if (active) {
 					node.style.display = "";
-					play(node, [{ opacity: 0, transform: `translateX(${next.dir * 14}%)` }, { opacity: 1, transform: "none" }], 260, EASE);
+					if ($lite) play(node, [{ opacity: 0.4 }, { opacity: 1 }], 110, "ease-out");
+					else play(node, [{ opacity: 0, transform: `translateX(${next.dir * 14}%)` }, { opacity: 1, transform: "none" }], 260, EASE);
 				} else {
-					const leaving = play(node, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-next.dir * 14}%)` }], 260, EASE);
+					const leaving = $lite ? null : play(node, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: `translateX(${-next.dir * 14}%)` }], 260, EASE);
 					const hide = () => !active && (node.style.display = "none");
 					if (leaving) leaving.onfinish = hide;
 					else hide();
@@ -77,7 +100,16 @@
 	$: hasDevice = Object.keys(devices).length > 0 && selectedDevice && devices[selectedDevice];
 </script>
 
-<svelte:window on:dragover={(event) => event.preventDefault()} on:drop={(event) => event.preventDefault()} />
+<svelte:window
+	on:dragover={(event) => event.preventDefault()}
+	on:drop={(event) => event.preventDefault()}
+	on:contextmenu={(event) => {
+		// The web engine's own menu (Back, Reload…) has no place in the app. Text boxes keep
+		// theirs for copy and paste; Shift + right-click still opens it for debugging.
+		const target = event.target instanceof HTMLElement ? event.target : null;
+		if (!event.shiftKey && !target?.closest("input, textarea, [contenteditable]")) event.preventDefault();
+	}}
+/>
 
 <div class="relative flex flex-col h-screen text-neutral-300" style="background: var(--orvo-stage)">
 	<header class="flex items-center gap-4 h-14 px-5 shrink-0 bg-neutral-900 border-b border-neutral-700">

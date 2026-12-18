@@ -19,7 +19,7 @@
 	import { finishSoundKey, plainAction } from "$lib/soundboard";
 	import { drag, dropTarget, onDrop, type DragPayload, type DropTarget } from "$lib/drag";
 	import { pushUndo } from "$lib/undo";
-	import { EASE, EASE_OUT, MED, play, quietLanding } from "$lib/motion";
+	import { EASE, EASE_OUT, MED, PANEL_MS, lite, play, quietLanding } from "$lib/motion";
 	import { fade } from "svelte/transition";
 
 	export let device: DeviceInfo;
@@ -183,13 +183,14 @@
 		return side && side[0] == i ? { verdict: $drag.verdict, side: side[1] } : null;
 	};
 
-	// Slider lock: locked (default) = one slider action on top of every page; each page's own
-	// slider action is kept underneath and comes back when unlocked.
-	let sliderLocked = true;
+	// Locks, one per slider and one per dial's turning: locked (default) = that control does the
+	// same thing on every page; each page's own action is kept underneath and comes back when
+	// unlocked. A dial's push button is an ordinary key and is never locked.
+	let locks: boolean[] = [];
 	let lockDevice = "";
 	$: if (isNineDeck && device.id != lockDevice) {
 		lockDevice = device.id;
-		invoke("orvo_slider_locked", { device: device.id }).then((v) => (sliderLocked = v as boolean)).catch(() => {});
+		invoke("orvo_slider_locks", { device: device.id }).then((v) => (locks = v as boolean[])).catch(() => {});
 	}
 	async function reloadProfile() {
 		try {
@@ -200,9 +201,11 @@
 			}
 		} catch {}
 	}
-	async function toggleSliderLock() {
-		sliderLocked = !sliderLocked;
-		await invoke("orvo_slider_lock", { device: device.id, profile: profile.id, locked: sliderLocked });
+	async function toggleLock(position: number) {
+		locks[position] = !(locks[position] ?? true);
+		try {
+			locks = await invoke("orvo_slider_lock", { device: device.id, profile: profile.id, position, locked: locks[position] });
+		} catch {}
 		await reloadProfile();
 	}
 	const sliderSig = (p: Profile) => (p.sliders ?? []).map((s) => (s ? `${s.action.uuid}` : "")).join(",");
@@ -285,15 +288,26 @@
 		shownIndex = pageIndex;
 	}
 
-	// The pad is resized to fit when the actions panel opens or closes. The new size applies at
-	// once (one layout pass), and the pad glides to it instead of jumping.
-	let zoomEl: HTMLElement;
-	let lastZoom = 0;
-	$: {
-		if (lastZoom && zoomEl && Math.abs(padZoom - lastZoom) / lastZoom > 0.04) {
-			play(zoomEl, [{ transform: `scale(${lastZoom / padZoom})` }, { transform: "none" }], MED, EASE);
-		}
-		lastZoom = padZoom;
+	// The pad moves and resizes to fit when the actions panel opens or closes. Its new place applies
+	// at once (one layout pass) and it glides there from where it was, in step with the panel.
+	let flipEl: HTMLElement;
+	let lastBox: DOMRect | null = null;
+	async function settle() {
+		await tick();
+		if (!flipEl || flipEl.offsetParent == null) return (lastBox = null);
+		const box = flipEl.getBoundingClientRect();
+		const was = lastBox;
+		lastBox = box;
+		if (!was || !box.width || $lite) return;
+		const [dx, dy, scale] = [was.left - box.left, was.top - box.top, was.width / box.width];
+		// small steps (dragging an edge, resizing the window) follow directly
+		if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && Math.abs(scale - 1) < 0.03) return;
+		play(flipEl, [{ transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transformOrigin: "0 0", transform: "none" }], PANEL_MS, EASE);
+	}
+	function watchRoom(node: HTMLElement) {
+		const watch = new ResizeObserver(settle);
+		watch.observe(node);
+		return { destroy: () => watch.disconnect() };
 	}
 
 	function flatIndexFromRowCol(row: number, col: number): number {
@@ -379,13 +393,15 @@
 		aria-label={device.name}
 		aria-describedby="grid-description"
 		tabindex="-1"
+		use:watchRoom
 		on:pointerdown|capture={notePress}
 		on:click={clearOnBackground}
 		on:keyup={() => inspectedInstance.set(null)}
 		on:keydown|capture={handleGridKeydown}
 		on:focusin={handleGridFocusin}
 	>
-		<div bind:this={zoomEl} class="flex flex-col" class:items-center={device.columns <= 9} style={`zoom: ${padZoom}; --orvo-zoom: ${padZoom}`} in:fade={{ duration: 220 }}>
+		<div bind:this={flipEl} class="flex flex-col" class:items-center={device.columns <= 9} in:fade={{ duration: 220 }}>
+		<div class="flex flex-col" class:items-center={device.columns <= 9} style={`zoom: ${padZoom}; --orvo-zoom: ${padZoom}`}>
 		<div class="flex items-baseline gap-3 mb-5 flex-wrap" style={`max-width: ${Math.max(keypadRowWidth, 440) + 48}px; width: 100%`}>
 			<h1 class="m-0 text-2xl font-bold tracking-tight text-neutral-100">{pageName(profile.id)}</h1>
 			<span class="text-sm text-neutral-400">Page {pageIndex + 1} of {Math.max(pages.length, 1)} · click a box to edit it</span>
@@ -431,15 +447,15 @@
 								<div class="absolute left-0 right-0 bottom-0 transition-[height] duration-75" style={`height: ${(sliderValues[i] ?? 0) / 10}%; background: var(--orvo-accent); opacity: 0.28`}></div>
 								<span class="absolute top-2 left-0 right-0 text-center text-lg font-bold text-neutral-100 tabular-nums">{sliderValues[i] != null ? Math.round((sliderValues[i] ?? 0) / 10) : "–"}</span>
 								<button
-									class="absolute top-1.5 right-1.5 z-10 p-1 rounded-md hover:bg-neutral-700 {sliderLocked ? 'text-neutral-200' : 'text-neutral-500'}"
-									title={sliderLocked ? "Locked: this slider action is on top of every page. Click to unlock (each page uses its own)." : "Unlocked: each page has its own slider action. Click to lock one on top of all pages."}
-									aria-label={sliderLocked ? "Slider locked to all pages" : "Slider set per page"}
-									aria-pressed={sliderLocked}
-									on:click|stopPropagation={toggleSliderLock}
+									class="absolute top-1.5 right-1.5 z-10 p-1 rounded-md hover:bg-neutral-700 {(locks[i] ?? true) ? 'text-neutral-200' : 'text-neutral-500'}"
+									title={(locks[i] ?? true) ? "Locked: this slider does the same thing on every page. Click to unlock (each page gets its own)." : "Unlocked: each page has its own action for this slider. Click to lock one for all pages."}
+									aria-label={(locks[i] ?? true) ? "Locked to all pages" : "Set per page"}
+									aria-pressed={locks[i] ?? true}
+									on:click|stopPropagation={() => toggleLock(i)}
 								>
 									<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
 										<rect x="4" y="11" width="16" height="10" rx="2" />
-										{#if sliderLocked}<path d="M8 11V7a4 4 0 0 1 8 0v4" />{:else}<path d="M8 11V7a4 4 0 0 1 7.5-2" />{/if}
+										{#if locks[i] ?? true}<path d="M8 11V7a4 4 0 0 1 8 0v4" />{:else}<path d="M8 11V7a4 4 0 0 1 7.5-2" />{/if}
 									</svg>
 								</button>
 								<div class="mt-6">
@@ -501,13 +517,28 @@
 									</div>
 								{/if}
 								<button
-									class="absolute top-1 right-1 z-10 flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-semibold bg-neutral-900 border border-neutral-600 text-neutral-200 hover:border-blue-500 transition-colors"
+									class="absolute top-1 left-1 z-10 flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-semibold bg-neutral-900 border border-neutral-600 text-neutral-200 hover:border-blue-500 transition-colors"
 									title={dialMode[i] == "click" ? "Showing what pushing the dial does. Click to show what turning it does." : "Showing what turning the dial does. Click to show what pushing it does."}
 									aria-label="Dial {i + 1}: showing {dialMode[i] == 'click' ? 'push button' : 'turn'}. Switch."
 									on:click|stopPropagation={(e) => toggleDial(i, e.currentTarget.parentElement)}
 								>
 									{#if dialMode[i] == "click"}<HandTap size="13" weight="bold" />Click{:else}<ArrowsClockwise size="13" weight="bold" />Turn{/if}
 								</button>
+								{#if dialMode[i] == "turn"}
+									<!-- the lock is for what turning does; the push button is never locked -->
+								<button
+									class="absolute top-1.5 right-1.5 z-10 p-1 rounded-md hover:bg-neutral-700 {(locks[sliderCount + i] ?? true) ? 'text-neutral-200' : 'text-neutral-500'}"
+									title={(locks[sliderCount + i] ?? true) ? "Locked: turning this dial does the same thing on every page. Click to unlock (each page gets its own)." : "Unlocked: each page has its own action for turning this dial. Click to lock one for all pages."}
+									aria-label={(locks[sliderCount + i] ?? true) ? "Locked to all pages" : "Set per page"}
+									aria-pressed={locks[sliderCount + i] ?? true}
+									on:click|stopPropagation={() => toggleLock(sliderCount + i)}
+								>
+									<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+										<rect x="4" y="11" width="16" height="10" rx="2" />
+										{#if locks[sliderCount + i] ?? true}<path d="M8 11V7a4 4 0 0 1 8 0v4" />{:else}<path d="M8 11V7a4 4 0 0 1 7.5-2" />{/if}
+									</svg>
+								</button>
+								{/if}
 							</div>
 						{/if}
 					</div>
@@ -576,6 +607,7 @@
 				>
 			</div>
 		{/if}
+		</div>
 		</div>
 	</div>
 {/key}

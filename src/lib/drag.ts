@@ -9,8 +9,9 @@ import { get, writable } from "svelte/store";
 
 /** What is being dragged: an action from the tray, or the action on a box. */
 export type DragPayload =
-	| { kind: "action"; action: Action; icon: string; name: string }
-	| { kind: "instance"; source: Context; controllers: string[]; occupied: boolean; icon: string; name: string };
+	| { kind: "action"; action: Action; icon: string; name: string; picture?: HTMLCanvasElement }
+	| { kind: "instance"; source: Context; controllers: string[]; occupied: boolean; icon: string; name: string; picture?: HTMLCanvasElement };
+// `picture`: the box's own drawing, copied straight onto the tile that follows the pointer.
 
 /** A place things can be dropped: a box (with what it holds) or a multi-action's list. */
 export type DropTarget = { kind: "box"; context: Context; occupied: boolean } | { kind: "parent"; id: string };
@@ -117,7 +118,8 @@ export function pressToDrag(event: PointerEvent, make: () => DragPayload | null)
 			const payload = make();
 			if (!payload) return finish();
 			started = true;
-			document.body.classList.add("orvo-dragging");
+			// (Only the root's cursor changes: restyling every element would stall the first frame.)
+			document.documentElement.style.cursor = "grabbing";
 			drag.set({ payload, x: e.clientX, y: e.clientY, target: null, verdict: "none" });
 		}
 		e.preventDefault();
@@ -148,6 +150,7 @@ export function pressToDrag(event: PointerEvent, make: () => DragPayload | null)
 		}
 	};
 
+	const noSelect = (e: Event) => started && e.preventDefault();
 	const cancel = (e: KeyboardEvent) => {
 		if (e.key == "Escape") finish();
 	};
@@ -157,10 +160,12 @@ export function pressToDrag(event: PointerEvent, make: () => DragPayload | null)
 		window.removeEventListener("pointerup", up, true);
 		window.removeEventListener("pointercancel", finish, true);
 		window.removeEventListener("keydown", cancel, true);
-		document.body.classList.remove("orvo-dragging");
+		window.removeEventListener("selectstart", noSelect, true);
+		document.documentElement.style.cursor = "";
 		drag.set(null);
 	}
 
+	window.addEventListener("selectstart", noSelect, true);
 	window.addEventListener("pointermove", move, true);
 	window.addEventListener("pointerup", up, true);
 	window.addEventListener("pointercancel", finish, true);

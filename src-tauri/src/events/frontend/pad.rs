@@ -116,20 +116,27 @@ pub fn orvo_take_update_marker() -> bool {
 // ---------- Slider lock (overlay) ----------
 // Locked: one "global" set of slider / dial actions sits on top of every page. Each page's own
 // actions are kept underneath (the stash) and come back when unlocked. Saved per device in
-// profiles/<device>.orvo-slider.json. One lock covers all of a pad's sliders and dials.
+// profiles/<device>.orvo-slider.json. Each slider and each dial's turning has its own lock.
 
 use crate::shared::ActionInstance;
 use std::collections::HashMap;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SliderOverlay {
+	/// True while any position is locked (kept for files and builds from before per-position locks).
 	locked: bool,
-	/// One entry per slider / dial position.
+	/// One lock per slider / dial position. Empty in older files: then `locked` covers them all.
+	#[serde(default)]
+	locks: Vec<bool>,
+	/// One entry per slider / dial position: the action shown on every page while that position is locked.
 	#[serde(default)]
 	globals: Vec<Option<ActionInstance>>,
+	/// Each page's own action for a position, kept while that position is locked (page -> position -> action).
 	#[serde(default)]
+	own: HashMap<String, HashMap<u8, Option<ActionInstance>>>,
+	/// Older forms of `own`: read once, then saved in the new form.
+	#[serde(default, skip_serializing)]
 	stashes: HashMap<String, Vec<Option<ActionInstance>>>,
-	/// Files written when a pad had a single slider: read once, then saved in the new form.
 	#[serde(default, skip_serializing)]
 	global: Option<ActionInstance>,
 	#[serde(default, skip_serializing)]
@@ -140,7 +147,9 @@ impl Default for SliderOverlay {
 	fn default() -> Self {
 		Self {
 			locked: true,
+			locks: vec![],
 			globals: vec![],
+			own: HashMap::new(),
 			stashes: HashMap::new(),
 			global: None,
 			stash: HashMap::new(),
@@ -156,11 +165,24 @@ impl SliderOverlay {
 		}
 		self.global = None;
 		self.stash.clear();
+		for (page, list) in self.stashes.drain() {
+			let entry = self.own.entry(page).or_default();
+			for (pos, inst) in list.into_iter().enumerate() {
+				entry.entry(pos as u8).or_insert(inst);
+			}
+		}
 		self
 	}
 
-	fn has_global(&self) -> bool {
-		self.globals.iter().any(|g| g.is_some())
+	/// The lock of every position of a pad with `count` sliders and dials.
+	fn locks_for(&self, count: usize) -> Vec<bool> {
+		(0..count).map(|pos| self.locks.get(pos).copied().unwrap_or(if self.locks.is_empty() { self.locked } else { false })).collect()
+	}
+
+	fn fit(&mut self, count: usize) {
+		self.locks = self.locks_for(count);
+		self.globals.resize(count, None);
+		self.locked = self.locks.iter().any(|l| *l);
 	}
 }
 
@@ -170,8 +192,13 @@ fn overlay_path(device: &str) -> std::path::PathBuf {
 	crate::shared::config_dir().join("profiles").join(format!("{device}.orvo-slider.json"))
 }
 
+fn encoder_count(device: &str) -> usize {
+	crate::shared::DEVICES.get(device).map(|d| d.encoders as usize).unwrap_or(1)
+}
+
 fn load_overlay(map: &mut HashMap<String, SliderOverlay>, device: &str) -> SliderOverlay {
-	map.entry(device.to_owned())
+	let mut ov = map
+		.entry(device.to_owned())
 		.or_insert_with(|| {
 			std::fs::read(overlay_path(device))
 				.ok()
@@ -179,7 +206,9 @@ fn load_overlay(map: &mut HashMap<String, SliderOverlay>, device: &str) -> Slide
 				.unwrap_or_default()
 				.migrate()
 		})
-		.clone()
+		.clone();
+	ov.fit(encoder_count(device));
+	ov
 }
 
 fn save_overlay(map: &mut HashMap<String, SliderOverlay>, device: &str, ov: SliderOverlay) {
@@ -209,13 +238,10 @@ fn same_instance(a: &Option<ActionInstance>, b: &Option<ActionInstance>) -> bool
 	}
 }
 
-fn same_slots(a: &[Option<ActionInstance>], b: &[Option<ActionInstance>]) -> bool {
-	a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_instance(x, y))
-}
-
-/// Put the global actions (or, when unlocking, each page's own) into every page's slider / dial
-/// slots. The page on the pad gets willDisappear / willAppear for what changed.
-async fn apply_slider(device: &str, ov: &mut SliderOverlay, unlocking: bool) -> Result<(), anyhow::Error> {
+/// Makes every page agree with the locks: a locked position shows the shared action on every
+/// page (the page's own is kept underneath), an unlocked one gets each page's own back. The page
+/// on the pad gets willDisappear / willAppear for what changed.
+async fn apply_slider(device: &str, ov: &mut SliderOverlay) -> Result<(), anyhow::Error> {
 	use crate::store::profiles::acquire_locks_mut;
 	let profiles = crate::store::profiles::get_device_profiles(device)?;
 	let Some(dev) = crate::shared::DEVICES.get(device).map(|d| d.clone()) else { return Ok(()) };
@@ -227,29 +253,25 @@ async fn apply_slider(device: &str, ov: &mut SliderOverlay, unlocking: bool) -> 
 		for p in profiles {
 			let store = locks.profile_stores.get_profile_store_mut(&dev, &p).await?;
 			let n = store.value.sliders.len();
-			if n == 0 {
-				continue;
-			}
-			let mut want: Vec<Option<ActionInstance>> = if unlocking {
-				match ov.stashes.remove(&p) {
-					Some(own) => own.iter().map(|i| for_profile(i, &p)).collect(),
-					None => continue,
-				}
-			} else {
-				ov.stashes.entry(p.clone()).or_insert_with(|| store.value.sliders.clone());
-				ov.globals.iter().map(|i| for_profile(i, &p)).collect()
-			};
-			want.resize(n, None);
 			let mut changed = false;
-			for (pos, w) in want.into_iter().enumerate() {
-				if same_instance(&store.value.sliders[pos], &w) {
+			for pos in 0..n {
+				let want = if ov.locks.get(pos).copied().unwrap_or(false) {
+					ov.own.entry(p.clone()).or_default().entry(pos as u8).or_insert_with(|| store.value.sliders[pos].clone());
+					for_profile(ov.globals.get(pos).unwrap_or(&None), &p)
+				} else {
+					match ov.own.get_mut(&p).and_then(|m| m.remove(&(pos as u8))) {
+						Some(own) => for_profile(&own, &p),
+						None => continue,
+					}
+				};
+				if same_instance(&store.value.sliders[pos], &want) {
 					continue;
 				}
-				let old = std::mem::replace(&mut store.value.sliders[pos], w.clone());
+				let old = std::mem::replace(&mut store.value.sliders[pos], want.clone());
 				changed = true;
 				if p == selected {
 					gone.extend(old);
-					came.extend(w);
+					came.extend(want);
 				}
 			}
 			if changed {
@@ -257,6 +279,7 @@ async fn apply_slider(device: &str, ov: &mut SliderOverlay, unlocking: bool) -> 
 			}
 		}
 	}
+	ov.own.retain(|_, m| !m.is_empty());
 	for i in &gone {
 		let _ = crate::events::outbound::will_appear::will_disappear(i, true).await;
 	}
@@ -268,7 +291,7 @@ async fn apply_slider(device: &str, ov: &mut SliderOverlay, unlocking: bool) -> 
 
 /// What sits on each slider / dial of `profile` right now.
 async fn slots_of(device: &str, profile: &str) -> Result<Vec<Option<ActionInstance>>, anyhow::Error> {
-	let count = crate::shared::DEVICES.get(device).map(|d| d.encoders).unwrap_or(1);
+	let count = encoder_count(device) as u8;
 	let locks = crate::store::profiles::acquire_locks().await;
 	let mut out = vec![];
 	for position in 0..count {
@@ -287,35 +310,36 @@ pub fn slider_locked(device: &str) -> bool {
 	device.starts_with("nd-") && OVERLAYS.try_lock().map(|m| m.get(device).map(|o| o.locked).unwrap_or(true)).unwrap_or(true)
 }
 
+/// The lock of each slider / dial position (true = the same action on every page).
 #[command]
-pub async fn orvo_slider_locked(device: String) -> Result<bool, Error> {
+pub async fn orvo_slider_locks(device: String) -> Result<Vec<bool>, Error> {
 	let mut map = OVERLAYS.lock().await;
-	Ok(load_overlay(&mut map, &device).locked)
+	Ok(load_overlay(&mut map, &device).locks)
 }
 
-/// Lock / unlock the sliders and dials. Locking brings back the last global actions (or, the first
-/// time, uses this page's). Unlocking gives every page its own actions back.
+/// Lock / unlock one slider or dial. Locking brings back that position's last shared action (or,
+/// the first time, uses this page's). Unlocking gives every page its own action back.
 #[command]
-pub async fn orvo_slider_lock(device: String, profile: String, locked: bool) -> Result<(), Error> {
+pub async fn orvo_slider_lock(device: String, profile: String, position: u8, locked: bool) -> Result<Vec<bool>, Error> {
 	let mut map = OVERLAYS.lock().await;
 	let mut ov = load_overlay(&mut map, &device);
-	if locked {
-		if !ov.has_global() {
-			ov.globals = slots_of(&device, &profile).await?;
-		}
-		ov.locked = true;
-		apply_slider(&device, &mut ov, false).await?;
-	} else if ov.locked {
-		ov.locked = false;
-		apply_slider(&device, &mut ov, true).await?;
-		ov.stashes.clear();
+	let pos = position as usize;
+	if pos >= ov.locks.len() {
+		return Ok(ov.locks);
 	}
+	if locked && !ov.locks[pos] && ov.globals[pos].is_none() {
+		ov.globals[pos] = slots_of(&device, &profile).await?.into_iter().nth(pos).flatten();
+	}
+	ov.locks[pos] = locked;
+	ov.locked = ov.locks.iter().any(|l| *l);
+	apply_slider(&device, &mut ov).await?;
+	let locks = ov.locks.clone();
 	save_overlay(&mut map, &device, ov);
-	Ok(())
+	Ok(locks)
 }
 
-/// A slider or dial on `profile` changed (action placed, removed or its settings changed). While
-/// locked, that becomes the global set for every page.
+/// A slider or dial on `profile` changed (action placed, removed or its settings changed). For a
+/// locked position, that becomes the shared action on every page.
 #[command]
 pub async fn orvo_slider_changed(device: String, profile: String) -> Result<(), Error> {
 	let mut map = OVERLAYS.lock().await;
@@ -324,28 +348,37 @@ pub async fn orvo_slider_changed(device: String, profile: String) -> Result<(), 
 		return Ok(());
 	}
 	let now = slots_of(&device, &profile).await?;
-	let top: Vec<Option<ActionInstance>> = ov.globals.iter().map(|g| for_profile(g, &profile)).collect();
-	if same_slots(&now, &top) && ov.stashes.contains_key(&profile) {
+	let mut changed = !ov.own.contains_key(&profile);
+	for (pos, slot) in now.into_iter().enumerate() {
+		if ov.locks.get(pos).copied().unwrap_or(false) && !same_instance(&slot, &for_profile(&ov.globals[pos], &profile)) {
+			ov.globals[pos] = slot;
+			changed = true;
+		}
+	}
+	if !changed {
 		return Ok(());
 	}
-	ov.globals = now;
-	apply_slider(&device, &mut ov, false).await?;
+	apply_slider(&device, &mut ov).await?;
 	save_overlay(&mut map, &device, ov);
 	Ok(())
 }
 
-/// A page was opened (maybe a new one): while locked, make sure it shows the global set.
+/// A page was opened (maybe a new one): make sure its locked positions show the shared actions.
 #[command]
 pub async fn orvo_slider_refresh(device: String) -> Result<(), Error> {
 	let mut map = OVERLAYS.lock().await;
 	let mut ov = load_overlay(&mut map, &device);
 	if ov.locked {
-		if !ov.has_global() && ov.stashes.is_empty() {
-			// first time: the sliders and dials on the open page become the ones on top
+		if ov.globals.iter().all(|g| g.is_none()) && ov.own.is_empty() {
+			// first time: what is on the open page becomes the shared set
 			let selected = crate::store::profiles::acquire_locks_mut().await.device_stores.get_selected_profile(&device)?;
-			ov.globals = slots_of(&device, &selected).await?;
+			for (pos, slot) in slots_of(&device, &selected).await?.into_iter().enumerate() {
+				if ov.locks.get(pos).copied().unwrap_or(false) {
+					ov.globals[pos] = slot;
+				}
+			}
 		}
-		apply_slider(&device, &mut ov, false).await?;
+		apply_slider(&device, &mut ov).await?;
 		save_overlay(&mut map, &device, ov);
 	}
 	Ok(())

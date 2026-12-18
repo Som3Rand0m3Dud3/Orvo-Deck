@@ -16,7 +16,7 @@
 	import { MIXER_ACTIONS, PC_ACTION, SB_SLIDERS, SOUND_ACTION, appView, soundboard, voiceIcon, type SoundAction } from "$lib/soundboard";
 	import { actionLooks, lookKey } from "$lib/actionLooks";
 	import { pressToDrag } from "$lib/drag";
-	import { MED, dur } from "$lib/motion";
+	import { PANEL_MS, dur } from "$lib/motion";
 	import ActionLookEditor from "./ActionLookEditor.svelte";
 
 	import { invoke } from "@tauri-apps/api/core";
@@ -181,14 +181,14 @@
 	// pad above is laid out once instead of on every frame of the slide.
 	const inOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 	function trayIn(_node: Element): TransitionConfig {
-		return { duration: dur(MED), easing: inOutCubic, css: (t) => `transform: translateY(${(1 - t) * 100}%)` };
+		return { duration: dur(PANEL_MS), easing: inOutCubic, css: (t) => `transform: translateY(${(1 - t) * 100}%)` };
 	}
 	function trayOut(node: Element): TransitionConfig {
 		const el = node as HTMLElement;
 		el.style.position = "absolute";
 		el.style.left = el.style.right = el.style.bottom = "0";
 		el.style.background = "inherit";
-		return { duration: dur(MED), easing: inOutCubic, css: (t) => `transform: translateY(${(1 - t) * 100}%)` };
+		return { duration: dur(PANEL_MS), easing: inOutCubic, css: (t) => `transform: translateY(${(1 - t) * 100}%)` };
 	}
 
 	// Minimized: only the arrow shows. The arrow, or clicking an empty box, pulls the tray back up.

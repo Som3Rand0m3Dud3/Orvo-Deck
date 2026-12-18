@@ -16,8 +16,7 @@
 	import { CanvasLock, renderImage, wantsVolumeBadge } from "$lib/rendererHelper";
 	import { settings } from "$lib/settings";
 	import { drag, dropTarget, pressToDrag, verdictForBox } from "$lib/drag";
-	import { landingQuiet } from "$lib/motion";
-	import { getWebserverUrl } from "$lib/ports";
+	import { cornerClose, cornerOpen, landingQuiet } from "$lib/motion";
 
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
@@ -247,14 +246,6 @@
 	}
 
 	// Drag the action on this box somewhere else (a copy of the box follows the pointer).
-	function ghostIcon(): string {
-		try {
-			return canvas.toDataURL();
-		} catch {
-			const icon = slot?.action.icon ?? "";
-			return icon.startsWith("data:") ? icon : !icon.startsWith("opendeck/") ? getWebserverUrl(icon) : icon.replace("opendeck", "");
-		}
-	}
 	function startDrag(event: PointerEvent) {
 		if (!active || !context || !slot) return;
 		const ctx = context;
@@ -265,7 +256,8 @@
 						source: ctx,
 						controllers: slot.action.controllers,
 						occupied: true,
-						icon: ghostIcon(),
+						icon: "",
+						picture: canvas,
 						name: (state?.show && (state?.text_override || state?.text)) || slot.action.name,
 					}
 				: null,
@@ -349,7 +341,9 @@
 	<div
 		bind:this={contextMenuEl}
 		use:toBody
-		class="orvo-pop origin-top-left fixed w-40 font-semibold text-sm text-neutral-300 bg-neutral-800 border border-neutral-600 rounded-lg shadow-xl z-[60] overflow-hidden"
+		in:cornerOpen
+		out:cornerClose
+		class="fixed w-40 font-semibold text-sm text-neutral-300 bg-neutral-800 border border-neutral-600 rounded-lg shadow-xl z-[60] overflow-hidden"
 		style={`left: ${$openContextMenu.x}px; top: ${$openContextMenu.y}px;`}
 		role="menu"
 	>

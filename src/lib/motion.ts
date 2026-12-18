@@ -10,6 +10,7 @@ export const SPRING = "cubic-bezier(0.34, 1.56, 0.64, 1)"; // lands with a small
 export const FAST = 120;
 export const MED = 220;
 export const SLOW = 280;
+export const PANEL_MS = 300; // the actions panel and the pad above it move together
 
 // "system" follows the computer's own setting (Windows: Settings > Accessibility > Visual effects).
 export type MotionChoice = "system" | "on" | "off";
@@ -38,14 +39,29 @@ motionChoice.subscribe((choice) => {
 });
 systemReduced?.addEventListener?.("change", apply);
 
-/** A duration that respects "Reduce motion". */
-export const dur = (ms: number) => (get(reduced) ? 0 : ms);
+// "Reduced" keeps things readable instead of teleporting them: everything still moves, briefly.
+const SHORT = 90;
+/** A duration that respects "Reduced". */
+export const dur = (ms: number) => (get(reduced) ? Math.min(ms, SHORT) : ms);
+
+// Linux only: the window is being drawn without the graphics card (see Settings). Moving a whole
+// page costs too much then, so the big movements become short fades.
+export const lite = writable(false);
+export type GfxState = { choice: boolean; on: boolean; trial: boolean };
+export const gfx = writable<GfxState | null>(null);
+import("@tauri-apps/api/core")
+	.then(({ invoke }) => invoke<GfxState>("orvo_gfx_state"))
+	.then((state) => {
+		gfx.set(state);
+		lite.set(!!state && !state.on);
+	})
+	.catch(() => {});
 
 /** Plays keyframes on an element (nothing when motion is reduced). */
 export function play(node: Element | null | undefined, keyframes: Keyframe[] | PropertyIndexedKeyframes, ms = MED, easing = EASE): Animation | null {
-	if (!node || get(reduced)) return null;
+	if (!node) return null;
 	try {
-		return node.animate(keyframes, { duration: ms, easing });
+		return node.animate(keyframes, { duration: dur(ms), easing });
 	} catch {
 		return null;
 	}
@@ -77,9 +93,19 @@ export function pop(_node: Element, { duration = FAST }: { duration?: number } =
 const inOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 /** Svelte transition: a page sliding in from / out to one side (dir 1 = from the right). */
 export function pageSlide(_node: Element, { dir = 1, out = false, duration = 260 }: { dir?: number; out?: boolean; duration?: number } = {}) {
+	if (get(lite)) return out ? { duration: 0 } : { duration: dur(110), css: (t: number) => `opacity: ${0.4 + 0.6 * t}` };
 	return {
 		duration: dur(duration),
 		easing: inOut,
 		css: (t: number) => `opacity: ${t}; transform: translateX(${(out ? -dir : dir) * (1 - t) * 14}%)`,
 	};
+}
+
+/** Svelte transitions: a menu opening out of its top-left corner, and folding back into it. */
+export function cornerOpen(_node: Element, { duration = 150 }: { duration?: number } = {}) {
+	const ease = (t: number) => 1 - Math.pow(1 - t, 3);
+	return { duration: dur(duration), css: (t: number) => `transform-origin: 0 0; transform: scale(${0.15 + 0.85 * ease(t)}); opacity: ${Math.min(1, t * 2.5)}` };
+}
+export function cornerClose(_node: Element, { duration = 90 }: { duration?: number } = {}) {
+	return { duration: dur(duration), css: (t: number) => `transform-origin: 0 0; transform: scale(${0.3 + 0.7 * t}); opacity: ${t}` };
 }

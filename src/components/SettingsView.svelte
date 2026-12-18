@@ -15,7 +15,7 @@
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
 	import { ask, message } from "$lib/dialog";
-	import { motionChoice, type MotionChoice } from "$lib/motion";
+	import { gfx, motionChoice, type MotionChoice } from "$lib/motion";
 
 	type Release = { tag: string; version: string; name: string; notes: string; date: string; page: string; installer: string | null; newer: boolean; current: boolean; prerelease: boolean };
 	let releases: Release[] | null = null;
@@ -171,6 +171,11 @@
 		if (updateState != "installing") checkUpdates();
 	} else if (!showPopup) wasOpen = false;
 
+	async function setGfx(on: boolean) {
+		if (on && !(await ask("Turn on smooth graphics?\n\nOrvo Studio restarts and asks if everything looks right. If the window comes back blank, just wait 20 seconds: it switches itself off and restarts.", { title: "Smooth graphics", kind: "info", okLabel: "Turn on", cancelLabel: "Cancel" })))
+			return;
+		invoke("orvo_gfx_request", { on }).catch((error) => message(String(error), { title: "Smooth graphics", kind: "error" }));
+	}
 	let theme = document.documentElement.dataset.theme == "light" ? "light" : "dark";
 	const MOTION: [MotionChoice, string][] = [["system", "Same as my computer"], ["on", "On"], ["off", "Reduced"]];
 	function setTheme(value: "dark" | "light") {
@@ -250,6 +255,21 @@
 			{/each}
 		</div>
 	</div>
+
+	{#if $gfx?.choice}
+		<!-- Linux only: Windows always draws with the graphics card. -->
+		<div class="flex flex-row items-center mx-2 mb-1 space-x-3">
+			<span class="text-neutral-400">Smooth graphics:</span>
+			<div role="group" aria-label="Smooth graphics" class="flex gap-1 p-1 rounded-xl bg-neutral-700">
+				<button class="px-4 h-9 rounded-lg text-sm" class:bg-neutral-900={$gfx.on} class:text-neutral-100={$gfx.on} disabled={$gfx.on} on:click={() => setGfx(true)}>On</button>
+				<button class="px-4 h-9 rounded-lg text-sm" class:bg-neutral-900={!$gfx.on} class:text-neutral-100={!$gfx.on} disabled={!$gfx.on} on:click={() => setGfx(false)}>Off</button>
+			</div>
+		</div>
+		<p class="mx-2 mb-3 max-w-[34rem] text-xs text-neutral-500">
+			Draws the app with your graphics card, which makes every animation smooth. Off by default on Linux because a few graphics drivers show a blank window with it. Turning it
+			on restarts Orvo Studio and asks if everything looks right; if nobody answers, it switches itself back off.
+		</p>
+	{/if}
 
 	<div class="flex flex-row items-center mx-2 mb-3 gap-3">
 		<label for="settings-tray-scale" class="text-neutral-400">Bottom panel size:</label>

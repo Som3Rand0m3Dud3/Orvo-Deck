@@ -122,7 +122,18 @@ async fn main() {
 	// SAFETY: std::env::set_var can cause race conditions in multithreaded contexts. We have not spawned any other threads at this point.
 	unsafe {
 		std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-		std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+		// Drawing with the graphics card is what makes the app's motion smooth, but on some
+		// Linux systems it leaves the window blank, so it is a choice (Settings), off until the
+		// person has turned it on and confirmed the window still looks right.
+		// (A restart hands this run the previous run's environment: undo what that run set.)
+		if std::env::var_os("ORVO_SET_COMPOSITING").is_some() {
+			std::env::remove_var("WEBKIT_DISABLE_COMPOSITING_MODE");
+			std::env::remove_var("ORVO_SET_COMPOSITING");
+		}
+		if !frontend::gfx::start() && std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+			std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+			std::env::set_var("ORVO_SET_COMPOSITING", "1");
+		}
 	}
 
 	let app = match Builder::default()
@@ -177,7 +188,10 @@ async fn main() {
 			frontend::pad::orvo_get_profile,
 			frontend::pad::orvo_page_images,
 			frontend::pad::orvo_pad_settings,
-			frontend::pad::orvo_slider_locked,
+			frontend::pad::orvo_slider_locks,
+			frontend::gfx::orvo_gfx_state,
+			frontend::gfx::orvo_gfx_request,
+			frontend::gfx::orvo_gfx_keep,
 			frontend::pad::orvo_take_startup_notice,
 			frontend::pad::orvo_slider_changed,
 			frontend::pad::orvo_slider_refresh,
